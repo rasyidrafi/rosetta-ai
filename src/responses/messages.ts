@@ -119,6 +119,8 @@ export class ResponsesToMessagesConverter {
     }
     if (params.tool_choice != null) {
       result.tool_choice = this.convertToolChoice(params.tool_choice, params.parallel_tool_calls);
+    } else if (params.parallel_tool_calls === false) {
+      result.tool_choice = { type: "auto", disable_parallel_tool_use: true };
     }
     if (params.reasoning) {
       result.thinking = this.convertReasoning(params.reasoning, result.max_tokens);
@@ -1119,7 +1121,10 @@ export class ResponsesToMessagesConverter {
 
     const ratio = effortRatioMap[reasoning.effort] ?? effortRatioMap.minimal;
     const budget = Math.floor(maxOutputTokens * ratio);
-    return { type: "enabled", budget_tokens: Math.min(Math.max(budget, 1024), maxOutputTokens - 1) };
+    return {
+      type: "enabled",
+      budget_tokens: Math.min(Math.max(budget, 1024), maxOutputTokens - 1),
+    };
   }
 
   // --- Private: response helpers ---

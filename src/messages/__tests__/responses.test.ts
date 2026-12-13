@@ -868,13 +868,27 @@ describe("MessagesToResponsesConverter", () => {
   });
 });
 
-
 describe("thinking and service tier mapping", () => {
   it("preserves disabled and explicit adaptive effort and maps standard service", () => {
     const c = new MessagesToResponsesConverter();
-    const request = { model: "m", max_tokens: 2048, messages: [{ role: "user" as const, content: "hi" }] };
-    expect(c.convertRequest({ ...request, thinking: { type: "disabled" } }).reasoning).toEqual({ effort: "none" });
-    expect(c.convertRequest({ ...request, thinking: { type: "adaptive" }, output_config: { effort: "high" }, service_tier: "standard_only" }).reasoning).toEqual({ effort: "high" });
-    expect(c.convertRequest({ ...request, service_tier: "standard_only" }).service_tier).toBe("default");
+    const request = {
+      model: "m",
+      max_tokens: 2048,
+      messages: [{ role: "user" as const, content: "hi" }],
+    };
+    expect(c.convertRequest({ ...request, thinking: { type: "disabled" } }).reasoning).toEqual({
+      effort: "none",
+    });
+    expect(
+      c.convertRequest({
+        ...request,
+        thinking: { type: "adaptive" },
+        output_config: { effort: "high" },
+        service_tier: "standard_only",
+      }).reasoning
+    ).toEqual({ effort: "high" });
+    expect(c.convertRequest({ ...request, service_tier: "standard_only" }).service_tier).toBe(
+      "default"
+    );
   });
 });

@@ -1041,10 +1041,14 @@ describe("ResponsesToChatCompletionConverter", () => {
       const c = new ResponsesToChatCompletionConverter();
       const events = [
         makeChunk({ delta: { reasoning_content: "one" } as any }),
-        makeChunk({ delta: {
-          reasoning_content: "two",
-          tool_calls: [{ index: 0, id: "a", type: "function", function: { name: "first", arguments: "{}" } }],
-        } as any }),
+        makeChunk({
+          delta: {
+            reasoning_content: "two",
+            tool_calls: [
+              { index: 0, id: "a", type: "function", function: { name: "first", arguments: "{}" } },
+            ],
+          } as any,
+        }),
         makeChunk({ finish_reason: "tool_calls" }),
       ].flatMap(chunk => c.convertStreamChunk(chunk));
       const done = events.filter(e => e.type === "response.output_item.done");
@@ -1054,14 +1058,20 @@ describe("ResponsesToChatCompletionConverter", () => {
     it("keeps text between distinct tools in its original position", () => {
       const c = new ResponsesToChatCompletionConverter();
       const tool = (index: number, id: string) =>
-        makeChunk({ delta: { tool_calls: [{ index, id, type: "function", function: { name: id, arguments: "{}" } }] } });
+        makeChunk({
+          delta: {
+            tool_calls: [{ index, id, type: "function", function: { name: id, arguments: "{}" } }],
+          },
+        });
       const events = [
         tool(0, "first"),
         makeChunk({ delta: { content: "between" } }),
         tool(1, "second"),
         makeChunk({ finish_reason: "tool_calls" }),
       ].flatMap(chunk => c.convertStreamChunk(chunk));
-      expect(events.filter(e => e.type === "response.output_item.done").map(e => e.item.type)).toEqual(["function_call", "message", "function_call"]);
+      expect(
+        events.filter(e => e.type === "response.output_item.done").map(e => e.item.type)
+      ).toEqual(["function_call", "message", "function_call"]);
     });
 
     it("emits both tools before text that follows them", () => {

@@ -1524,27 +1524,47 @@ describe("ChatCompletionToMessagesConverter", () => {
   });
 });
 
-
 describe("thinking limits and inclusive cache usage", () => {
   it("keeps valid budgets and caps larger ones without changing max tokens", () => {
     const c = new ChatCompletionToMessagesConverter();
-    const request = { model: "m", messages: [{ role: "user" as const, content: "hi" }], reasoning_effort: "high" as const };
-    expect(c.convertRequest({ ...request, max_completion_tokens: 20000 }).thinking).toEqual({ type: "enabled", budget_tokens: 10240 });
+    const request = {
+      model: "m",
+      messages: [{ role: "user" as const, content: "hi" }],
+      reasoning_effort: "high" as const,
+    };
+    expect(c.convertRequest({ ...request, max_completion_tokens: 20000 }).thinking).toEqual({
+      type: "enabled",
+      budget_tokens: 10240,
+    });
     const capped = c.convertRequest({ ...request, max_completion_tokens: 1025 });
     expect(capped.max_tokens).toBe(1025);
     expect(capped.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
-    expect(() => c.convertRequest({ ...request, max_completion_tokens: 1024 })).toThrow(/max_tokens greater than 1024/);
-    expect(c.convertRequest({ ...request, reasoning_effort: "none", max_completion_tokens: 10 }).thinking).toEqual({ type: "disabled" });
+    expect(() => c.convertRequest({ ...request, max_completion_tokens: 1024 })).toThrow(
+      /max_tokens greater than 1024/
+    );
+    expect(
+      c.convertRequest({ ...request, reasoning_effort: "none", max_completion_tokens: 10 }).thinking
+    ).toEqual({ type: "disabled" });
   });
 
   it.each(["start", "delta"])("includes cache totals once when first reported at %s", stage => {
     const c = new ChatCompletionToMessagesConverter();
-    const usage = { ...baseUsage, input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 };
+    const usage = {
+      ...baseUsage,
+      input_tokens: 10,
+      output_tokens: 2,
+      cache_read_input_tokens: 3,
+      cache_creation_input_tokens: 2,
+    };
     const json = c.convertResponse(makeMessage({ usage })).usage!;
     const start = messageStart();
     if (stage === "start") start.message.usage = usage;
     c.convertStreamEvent(start);
-    c.convertStreamEvent({ type: "message_delta", delta: { stop_details: null, stop_reason: "end_turn", stop_sequence: null, container: null }, usage: stage === "delta" ? usage : { ...baseDeltaUsage, output_tokens: 2 } });
+    c.convertStreamEvent({
+      type: "message_delta",
+      delta: { stop_details: null, stop_reason: "end_turn", stop_sequence: null, container: null },
+      usage: stage === "delta" ? usage : { ...baseDeltaUsage, output_tokens: 2 },
+    });
     const stream = c.convertStreamEvent({ type: "message_stop" })!.usage!;
     for (const result of [json, stream]) {
       expect(result.prompt_tokens).toBe(15);

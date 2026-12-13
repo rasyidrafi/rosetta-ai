@@ -93,7 +93,10 @@ export class ChatCompletionToMessagesConverter {
       }
     }
     if (params.reasoning_effort != null) {
-      result.thinking = this.convertReasoningEffort(params.reasoning_effort as string, result.max_tokens);
+      result.thinking = this.convertReasoningEffort(
+        params.reasoning_effort as string,
+        result.max_tokens
+      );
     }
     const metadataUserId = (params.metadata as Record<string, string> | null | undefined)?.user_id;
     if (metadataUserId != null || params.user != null) {
@@ -429,7 +432,8 @@ export class ChatCompletionToMessagesConverter {
       state.inputTokens = usage.input_tokens;
     }
     state.cacheReadTokens = usage.cache_read_input_tokens ?? state.cacheReadTokens;
-    state.cacheCreationInputTokens = usage.cache_creation_input_tokens ?? state.cacheCreationInputTokens;
+    state.cacheCreationInputTokens =
+      usage.cache_creation_input_tokens ?? state.cacheCreationInputTokens;
     state.webSearchRequests = usage.server_tool_use?.web_search_requests ?? state.webSearchRequests;
 
     const delta: OpenAI.ChatCompletionChunk.Choice.Delta = { content: "" };
@@ -744,7 +748,10 @@ export class ChatCompletionToMessagesConverter {
     return {};
   }
 
-  private convertReasoningEffort(effort: string | null, maxTokens: number): Anthropic.ThinkingConfigParam {
+  private convertReasoningEffort(
+    effort: string | null,
+    maxTokens: number
+  ): Anthropic.ThinkingConfigParam {
     if (!effort || effort === "none" || effort === "minimal") {
       return { type: "disabled" };
     }

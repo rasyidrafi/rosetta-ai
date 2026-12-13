@@ -530,16 +530,19 @@ describe("ResponsesToMessagesConverter", () => {
       ).toEqual({ type: "none" });
     });
 
-    it("maps parallel_tool_calls false to disable_parallel_tool_use", () => {
-      const result = converter.convertRequest({
-        model: "claude-sonnet-4-20250514",
-        input: "Hi",
-        tool_choice: "auto",
-        parallel_tool_calls: false,
-      } as any);
+    it.each(["auto" as const, undefined])(
+      "preserves disabled parallel calls with tool_choice %s",
+      tool_choice => {
+        const result = converter.convertRequest({
+          model: "claude-sonnet-4-20250514",
+          input: "Hi",
+          tool_choice,
+          parallel_tool_calls: false,
+        } as any);
 
-      expect(result.tool_choice).toEqual({ type: "auto", disable_parallel_tool_use: true });
-    });
+        expect(result.tool_choice).toEqual({ type: "auto", disable_parallel_tool_use: true });
+      }
+    );
 
     it("maps reasoning.effort to thinking config", () => {
       const result = converter.convertRequest({
@@ -1326,7 +1329,9 @@ describe("ResponsesToMessagesConverter", () => {
       expect(completed).toBeDefined();
       expect(completed.response.status).toBe("completed");
       expect(completed.response.access_programs).toBeNull();
-      expect(completed.response.usage.input_tokens_details.cache_write_tokens).toBe(delayed ? 2 : null);
+      expect(completed.response.usage.input_tokens_details.cache_write_tokens).toBe(
+        delayed ? 2 : null
+      );
       expect(completed.response.usage.input_tokens_details.cached_tokens).toBe(delayed ? 3 : 0);
       expect(completed.response.usage.total_tokens).toBe(delayed ? 20 : 15);
       expect(completed.response.usage.input_tokens).toBe(delayed ? 15 : 10);
@@ -2809,7 +2814,6 @@ describe("ResponsesToMessagesConverter", () => {
   });
 });
 
-
 describe("reasoning budget limits", () => {
   it("enforces a valid budget while preserving the requested maximum", () => {
     const c = new ResponsesToMessagesConverter();
@@ -2817,7 +2821,12 @@ describe("reasoning budget limits", () => {
     const result = c.convertRequest({ ...request, max_output_tokens: 1025 });
     expect(result.max_tokens).toBe(1025);
     expect(result.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
-    expect(() => c.convertRequest({ ...request, max_output_tokens: 1024 })).toThrow(/max_tokens greater than 1024/);
-    expect(c.convertRequest({ ...request, max_output_tokens: 10, reasoning: { effort: "none" } }).thinking).toEqual({ type: "disabled" });
+    expect(() => c.convertRequest({ ...request, max_output_tokens: 1024 })).toThrow(
+      /max_tokens greater than 1024/
+    );
+    expect(
+      c.convertRequest({ ...request, max_output_tokens: 10, reasoning: { effort: "none" } })
+        .thinking
+    ).toEqual({ type: "disabled" });
   });
 });

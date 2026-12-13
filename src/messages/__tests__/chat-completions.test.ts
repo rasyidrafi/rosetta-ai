@@ -1152,14 +1152,20 @@ describe("MessagesToChatCompletionConverter", () => {
     it("keeps text between distinct tools in its original position", () => {
       const c = new MessagesToChatCompletionConverter();
       const tool = (index: number, id: string) =>
-        makeChunk({ delta: { tool_calls: [{ index, id, type: "function", function: { name: id, arguments: "{}" } }] } });
+        makeChunk({
+          delta: {
+            tool_calls: [{ index, id, type: "function", function: { name: id, arguments: "{}" } }],
+          },
+        });
       const events = [
         tool(0, "first"),
         makeChunk({ delta: { content: "between" } }),
         tool(1, "second"),
         makeChunk({ finish_reason: "tool_calls" }),
       ].flatMap(chunk => c.convertStreamChunk(chunk));
-      expect(events.filter(e => e.type === "content_block_start").map(e => e.content_block.type)).toEqual(["tool_use", "text", "tool_use"]);
+      expect(
+        events.filter(e => e.type === "content_block_start").map(e => e.content_block.type)
+      ).toEqual(["tool_use", "text", "tool_use"]);
     });
 
     it("emits both tools before text that follows them", () => {

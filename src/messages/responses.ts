@@ -79,7 +79,9 @@ export class MessagesToResponsesConverter {
       result.metadata = { user_id: params.metadata.user_id };
     }
     if (params.service_tier != null) {
-      result.service_tier = (params.service_tier === "standard_only" ? "default" : params.service_tier) as any;
+      result.service_tier = (
+        params.service_tier === "standard_only" ? "default" : params.service_tier
+      ) as any;
     }
     if (params.stream === true) {
       (result as any).stream = true;
