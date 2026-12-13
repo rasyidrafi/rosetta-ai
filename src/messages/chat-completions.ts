@@ -1,3 +1,4 @@
+import { ChatToolOrder } from "../chat-tool-order";
 import type OpenAI from "openai";
 import type Anthropic from "@anthropic-ai/sdk";
 import { ReasoningEffort } from "openai/resources.js";
@@ -15,10 +16,13 @@ interface StreamState {
   toolCallIndexMap: Map<number, number>;
   stopReason: Anthropic.Message["stop_reason"];
   finished: boolean;
+  usage?: OpenAI.CompletionUsage;
 }
 
 export class MessagesToChatCompletionConverter {
   private streamState: StreamState;
+  private toolOrder = new ChatToolOrder();
+
   // Set when the forward request enables stream_options.include_usage, so the
   // backward stream knows usage arrives in a trailing usage-only chunk and can
   // defer terminal events until then.
@@ -85,11 +89,14 @@ export class MessagesToChatCompletionConverter {
         result.parallel_tool_calls = parallelToolCalls;
       }
     }
-    if (params.output_config) {
+    if (params.output_config?.format) {
       result.response_format = this.convertOutputConfig(params.output_config);
     }
     if (params.thinking) {
       result.reasoning_effort = this.convertThinking(params.thinking);
+    }
+    if (params.thinking?.type !== "disabled" && params.output_config?.effort) {
+      result.reasoning_effort = params.output_config.effort;
     }
     if (params.metadata?.user_id) {
       result.user = params.metadata.user_id;
@@ -228,7 +235,7 @@ export class MessagesToChatCompletionConverter {
   // --- Stream conversion (CC → Messages, backward) ---
 
   async *convertStream(
-    stream: AsyncIterable<OpenAI.ChatCompletionChunk>
+    stream: AsyncIterable<OpenAI.ChatCompletionChunk> & { controller?: AbortController }
   ): AsyncIterable<Anthropic.RawMessageStreamEvent> {
     for await (const chunk of stream) {
       const events = this.convertStreamChunk(chunk);
@@ -239,7 +246,7 @@ export class MessagesToChatCompletionConverter {
 
     // Safety flush: if the backend signalled finish but never sent the trailing
     // usage chunk, emit terminal events so the stream is well-formed.
-    for (const event of this.flushTerminalEvents()) {
+    for (const event of stream.controller?.signal.aborted ? [] : this.flushTerminalEvents()) {
       yield event;
     }
   }
@@ -258,24 +265,33 @@ export class MessagesToChatCompletionConverter {
   flushTerminalEvents(): Anthropic.RawMessageStreamEvent[] {
     const events: Anthropic.RawMessageStreamEvent[] = [];
     if (this.streamState.stopReason !== null && !this.streamState.finished) {
-      this.emitTerminalEvents(this.streamState, events, undefined);
+      this.emitTerminalEvents(this.streamState, events, this.streamState.usage);
     }
     return events;
   }
 
   convertStreamChunk(chunk: OpenAI.ChatCompletionChunk): Anthropic.RawMessageStreamEvent[] {
+    return this.toolOrder.push(chunk).flatMap(ordered => this.convertOrderedChunk(ordered));
+  }
+
+  private convertOrderedChunk(
+    chunk: OpenAI.ChatCompletionChunk
+  ): Anthropic.RawMessageStreamEvent[] {
     const state = this.streamState;
     const events: Anthropic.RawMessageStreamEvent[] = [];
+    if (state.finished) return events;
+    if (chunk.usage) state.usage = chunk.usage;
     const choice = chunk.choices[0];
 
     if (!choice) {
       // Usage-only chunk (empty choices) emitted last when stream_options.include_usage is set.
-      if (chunk.usage) {
+      if (chunk.usage && state.stopReason !== null) {
         this.emitTerminalEvents(state, events, chunk.usage);
       }
       return events;
     }
 
+    if (state.stopReason !== null) return events;
     state.id = chunk.id;
     state.model = chunk.model;
 
@@ -432,7 +448,7 @@ export class MessagesToChatCompletionConverter {
       if (chunk.usage) {
         this.emitTerminalEvents(state, events, chunk.usage);
       } else if (!this.streamUsageExpected) {
-        this.emitTerminalEvents(state, events, undefined);
+        this.emitTerminalEvents(state, events, state.usage);
       }
     }
 

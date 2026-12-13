@@ -583,14 +583,14 @@ describe("MessagesToChatCompletionConverter", () => {
         });
       });
 
-      it("maps output_config without format to text", () => {
+      it("omits response_format when output_config has no format", () => {
         const result = converter.convertRequest({
           model: "claude-sonnet-4-20250514",
           max_tokens: 1024,
           messages: [{ role: "user", content: "Hi" }],
           output_config: {},
         });
-        expect(result.response_format).toEqual({ type: "text" });
+        expect(result.response_format).toBeUndefined();
       });
     });
 
@@ -1120,6 +1120,176 @@ describe("MessagesToChatCompletionConverter", () => {
         ...rest,
       };
     }
+
+    it("keeps tool fragments together when text arrives between them", () => {
+      const c = new MessagesToChatCompletionConverter();
+      const send = (delta: any) => c.convertStreamChunk(makeChunk({ delta }));
+      const events: any[] = [
+        ...send({
+          tool_calls: [
+            { index: 0, id: "a", type: "function", function: { name: "first", arguments: "{" } },
+          ],
+        }),
+      ];
+      events.push(...send({ content: "x" }));
+      events.push(...send({ tool_calls: [{ index: 0, function: { arguments: "}" } }] }));
+      events.push(...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })));
+      const closed = new Set<number>();
+      const fragments: string[] = [];
+      for (const e of events) {
+        if (e.type === "content_block_stop") closed.add(e.index);
+        if (e.type === "content_block_delta" && e.delta.type === "input_json_delta") {
+          expect(closed.has(e.index)).toBe(false);
+          fragments.push(e.delta.partial_json);
+        }
+      }
+      expect(fragments.join("")).toBe("{}");
+      expect(
+        events.filter(e => e.type === "content_block_start").map(e => e.content_block.type)
+      ).toEqual(["tool_use", "text"]);
+    });
+
+    it("keeps text between distinct tools in its original position", () => {
+      const c = new MessagesToChatCompletionConverter();
+      const tool = (index: number, id: string) =>
+        makeChunk({ delta: { tool_calls: [{ index, id, type: "function", function: { name: id, arguments: "{}" } }] } });
+      const events = [
+        tool(0, "first"),
+        makeChunk({ delta: { content: "between" } }),
+        tool(1, "second"),
+        makeChunk({ finish_reason: "tool_calls" }),
+      ].flatMap(chunk => c.convertStreamChunk(chunk));
+      expect(events.filter(e => e.type === "content_block_start").map(e => e.content_block.type)).toEqual(["tool_use", "text", "tool_use"]);
+    });
+
+    it("emits both tools before text that follows them", () => {
+      const c = new MessagesToChatCompletionConverter();
+      const events: any[] = [
+        ...c.convertStreamChunk(
+          makeChunk({
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "a",
+                  type: "function",
+                  function: { name: "first", arguments: "{}" },
+                },
+                {
+                  index: 1,
+                  id: "b",
+                  type: "function",
+                  function: { name: "second", arguments: "{}" },
+                },
+              ],
+            },
+          })
+        ),
+      ];
+      events.push(...c.convertStreamChunk(makeChunk({ delta: { content: "x" } })));
+      events.push(...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })));
+      const blocks = events.filter(e => e.type === "content_block_start");
+      expect(blocks.map(e => e.content_block.type)).toEqual(["tool_use", "tool_use", "text"]);
+      expect(blocks.slice(0, 2).map(e => e.content_block.id)).toEqual(["a", "b"]);
+    });
+
+    it.each([true, false])("preserves %s interleaved tool calls", parallel => {
+      const c = new MessagesToChatCompletionConverter();
+      const chunk = (calls: any[]) => makeChunk({ delta: { tool_calls: calls } as any });
+      const first = c.convertStreamChunk(
+        chunk([
+          {
+            index: 0,
+            id: "call_0",
+            type: "function",
+            function: { name: "lookup", arguments: '{"x":' },
+          },
+        ])
+      );
+      expect(first.some((e: any) => e.type === "content_block_start")).toBe(true);
+      const events: any[] = [...first];
+      if (parallel)
+        events.push(
+          ...c.convertStreamChunk(
+            chunk([
+              {
+                index: 1,
+                id: "call_1",
+                type: "function",
+                function: { name: "search", arguments: '{"y":' },
+              },
+            ])
+          )
+        );
+      events.push(...c.convertStreamChunk(chunk([{ index: 0, function: { arguments: "1}" } }])));
+      if (!parallel)
+        events.push(
+          ...c.convertStreamChunk(
+            chunk([
+              {
+                index: 1,
+                id: "call_1",
+                type: "function",
+                function: { name: "search", arguments: '{"y":' },
+              },
+            ])
+          )
+        );
+      events.push(...c.convertStreamChunk(chunk([{ index: 1, function: { arguments: "2}" } }])));
+      events.push(...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })));
+
+      const starts = events.filter(e => e.type === "content_block_start");
+      expect(starts.map(e => [e.index, e.content_block.id, e.content_block.name])).toEqual([
+        [0, "call_0", "lookup"],
+        [1, "call_1", "search"],
+      ]);
+      const closed = new Set<number>();
+      const args = new Map<number, string>();
+      for (const e of events) {
+        if (e.type === "content_block_stop") closed.add(e.index);
+        if (e.type === "content_block_delta") {
+          expect(closed.has(e.index)).toBe(false);
+          args.set(e.index, (args.get(e.index) ?? "") + e.delta.partial_json);
+        }
+      }
+      expect([...args.values()]).toEqual(['{"x":1}', '{"y":2}']);
+    });
+
+    it("does not finish on usage without a finish reason", () => {
+      const c = new MessagesToChatCompletionConverter();
+      c.convertStreamChunk(makeChunk({ delta: { content: "partial" } }));
+      const events = c.convertStreamChunk(
+        makeChunk({
+          choices: [],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        })
+      );
+      expect(events).toEqual([]);
+      expect(c.flushTerminalEvents()).toEqual([]);
+    });
+
+    it("maps adaptive effort and preserves disabled precedence", () => {
+      const params: any = {
+        model: "m",
+        max_tokens: 10,
+        messages: [],
+        thinking: { type: "adaptive" },
+        output_config: { effort: "high" },
+      };
+      const c = new MessagesToChatCompletionConverter();
+      expect(c.convertRequest(params).reasoning_effort).toBe("high");
+      expect(c.convertRequest(params).response_format).toBeUndefined();
+      expect(c.convertRequest({ ...params, thinking: { type: "disabled" } }).reasoning_effort).toBe(
+        "none"
+      );
+      expect(
+        c.convertRequest({
+          ...params,
+          thinking: { type: "enabled", budget_tokens: 1000 },
+          output_config: { effort: "high" },
+        }).reasoning_effort
+      ).toBe("high");
+    });
 
     describe("text streaming", () => {
       it("emits message_start on first chunk", () => {

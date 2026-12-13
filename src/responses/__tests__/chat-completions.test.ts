@@ -1019,6 +1019,137 @@ describe("ResponsesToChatCompletionConverter", () => {
       expect(textDelta.delta).toBe("Hello");
     });
 
+    it("keeps tool fragments together when text arrives between them", () => {
+      const c = new ResponsesToChatCompletionConverter();
+      const send = (delta: any) => c.convertStreamChunk(makeChunk({ delta }));
+      const events: any[] = [
+        ...send({
+          tool_calls: [
+            { index: 0, id: "a", type: "function", function: { name: "first", arguments: "{" } },
+          ],
+        }),
+      ];
+      events.push(...send({ content: "x" }));
+      events.push(...send({ tool_calls: [{ index: 0, function: { arguments: "}" } }] }));
+      events.push(...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })));
+      const done = events.filter(e => e.type === "response.output_item.done");
+      expect(done.map(e => e.item.type)).toEqual(["function_call", "message"]);
+      expect(done[0].item.arguments).toBe("{}");
+    });
+
+    it("finishes reasoning before opening a tool in the same delta", () => {
+      const c = new ResponsesToChatCompletionConverter();
+      const events = [
+        makeChunk({ delta: { reasoning_content: "one" } as any }),
+        makeChunk({ delta: {
+          reasoning_content: "two",
+          tool_calls: [{ index: 0, id: "a", type: "function", function: { name: "first", arguments: "{}" } }],
+        } as any }),
+        makeChunk({ finish_reason: "tool_calls" }),
+      ].flatMap(chunk => c.convertStreamChunk(chunk));
+      const done = events.filter(e => e.type === "response.output_item.done");
+      expect(done.map(e => e.item.type)).toEqual(["reasoning", "function_call"]);
+    });
+
+    it("keeps text between distinct tools in its original position", () => {
+      const c = new ResponsesToChatCompletionConverter();
+      const tool = (index: number, id: string) =>
+        makeChunk({ delta: { tool_calls: [{ index, id, type: "function", function: { name: id, arguments: "{}" } }] } });
+      const events = [
+        tool(0, "first"),
+        makeChunk({ delta: { content: "between" } }),
+        tool(1, "second"),
+        makeChunk({ finish_reason: "tool_calls" }),
+      ].flatMap(chunk => c.convertStreamChunk(chunk));
+      expect(events.filter(e => e.type === "response.output_item.done").map(e => e.item.type)).toEqual(["function_call", "message", "function_call"]);
+    });
+
+    it("emits both tools before text that follows them", () => {
+      const c = new ResponsesToChatCompletionConverter();
+      const events: any[] = [
+        ...c.convertStreamChunk(
+          makeChunk({
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "a",
+                  type: "function",
+                  function: { name: "first", arguments: "{}" },
+                },
+                {
+                  index: 1,
+                  id: "b",
+                  type: "function",
+                  function: { name: "second", arguments: "{}" },
+                },
+              ],
+            },
+          })
+        ),
+      ];
+      events.push(...c.convertStreamChunk(makeChunk({ delta: { content: "x" } })));
+      events.push(...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })));
+      const done = events.filter(e => e.type === "response.output_item.done");
+      expect(done.map(e => e.item.type)).toEqual(["function_call", "function_call", "message"]);
+      expect(done.map(e => e.output_index)).toEqual([0, 1, 2]);
+      expect(done.slice(0, 2).map(e => e.item.call_id)).toEqual(["a", "b"]);
+    });
+
+    it.each([true, false])("preserves %s interleaved tool calls", parallel => {
+      const c = new ResponsesToChatCompletionConverter();
+      const chunk = (calls: any[]) => makeChunk({ delta: { tool_calls: calls } as any });
+      const first = c.convertStreamChunk(
+        chunk([
+          {
+            index: 0,
+            id: "call_0",
+            type: "function",
+            function: { name: "lookup", arguments: '{"x":' },
+          },
+        ])
+      );
+      expect(first.some((e: any) => e.type === "response.output_item.added")).toBe(true);
+      const events: any[] = [...first];
+      if (parallel)
+        events.push(
+          ...c.convertStreamChunk(
+            chunk([
+              {
+                index: 1,
+                id: "call_1",
+                type: "function",
+                function: { name: "search", arguments: '{"y":' },
+              },
+            ])
+          )
+        );
+      events.push(...c.convertStreamChunk(chunk([{ index: 0, function: { arguments: "1}" } }])));
+      if (!parallel)
+        events.push(
+          ...c.convertStreamChunk(
+            chunk([
+              {
+                index: 1,
+                id: "call_1",
+                type: "function",
+                function: { name: "search", arguments: '{"y":' },
+              },
+            ])
+          )
+        );
+      events.push(...c.convertStreamChunk(chunk([{ index: 1, function: { arguments: "2}" } }])));
+      events.push(...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })));
+      events.push(...c.finalizeStream());
+      const done = events.filter(e => e.type === "response.output_item.done");
+      expect(done.map(e => e.output_index)).toEqual([0, 1]);
+      expect(done.map(e => [e.item.call_id, e.item.name, e.item.arguments])).toEqual([
+        ["call_0", "lookup", '{"x":1}'],
+        ["call_1", "search", '{"y":2}'],
+      ]);
+      expect(new Set(done.map(e => e.item.id)).size).toBe(2);
+    });
+
     it("handles usage-only chunk without choices", () => {
       const c = new ResponsesToChatCompletionConverter();
       c.convertStreamChunk(makeChunk({ delta: { role: "assistant" } }));
@@ -1038,7 +1169,11 @@ describe("ResponsesToChatCompletionConverter", () => {
         },
       };
 
-      const events = c.convertStreamChunk(usageChunk);
+      expect(c.convertStreamChunk(usageChunk).some(e => e.type === "response.completed")).toBe(
+        false
+      );
+      c.convertStreamChunk(makeChunk({ finish_reason: "stop" }));
+      const events = c.finalizeStream();
       const completed = events.find(e => e.type === "response.completed") as any;
       expect(completed).toBeDefined();
       expect(completed.response.access_programs).toBeNull();

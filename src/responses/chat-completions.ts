@@ -1,3 +1,4 @@
+import { ChatToolOrder } from "../chat-tool-order";
 import type OpenAI from "openai";
 import {
   expandNamespaceTools,
@@ -82,7 +83,6 @@ interface StreamState {
   /** The currently open output item, if any. */
   current: ItemContext | null;
   messageStarted: boolean;
-  toolCallCount: number;
   finishStatus?: RespResponse["status"];
   usage?: OpenAI.CompletionUsage;
   terminalEmitted: boolean;
@@ -90,6 +90,8 @@ interface StreamState {
 
 export class ResponsesToChatCompletionConverter {
   private streamState: StreamState;
+  private toolOrder = new ChatToolOrder();
+
   /**
    * The original Responses request params, stashed during `convertRequest` so
    * the streaming terminal event can echo request-scoped fields onto the
@@ -498,6 +500,10 @@ export class ResponsesToChatCompletionConverter {
   }
 
   convertStreamChunk(chunk: OpenAI.ChatCompletionChunk): RespStreamEvent[] {
+    return this.toolOrder.push(chunk).flatMap(ordered => this.convertOrderedChunk(ordered));
+  }
+
+  private convertOrderedChunk(chunk: OpenAI.ChatCompletionChunk): RespStreamEvent[] {
     const state = this.streamState;
     if (state.terminalEmitted) return [];
     if (chunk.usage) state.usage = chunk.usage;
@@ -525,7 +531,7 @@ export class ResponsesToChatCompletionConverter {
 
     if (!choice) {
       // Usage-only chunk (empty choices) at the end
-      if (chunk.usage) {
+      if (chunk.usage && state.finishStatus) {
         events.push(...this.closeCurrent());
         events.push(...this.emitCompleted(chunk.usage, state.finishStatus));
       }
@@ -543,7 +549,7 @@ export class ResponsesToChatCompletionConverter {
       if (!state.current || state.current.type !== "reasoning") {
         // Close any other open item before starting reasoning.
         events.push(...this.closeCurrent());
-        const itemId = `rs_${state.id}`;
+        const itemId = `rs_${state.id}_${state.outputIndex}`;
         state.current = {
           type: "reasoning",
           itemId,
@@ -610,12 +616,9 @@ export class ResponsesToChatCompletionConverter {
             events.push(...this.closeCurrent());
           }
 
-          state.toolCallCount++;
-          // Tool calls live at output_index = outputIndex + toolCallCount - 1,
-          // matching the legacy converter's output_index math.
-          const outputIndex = state.outputIndex + state.toolCallCount - 1;
+          const outputIndex = state.outputIndex;
           if (isCustom) {
-            const itemId = `ct_${state.id}`;
+            const itemId = `ct_${state.id}_${outputIndex}`;
             state.current = {
               type: "custom_tool_call",
               itemId,
@@ -638,7 +641,7 @@ export class ResponsesToChatCompletionConverter {
               sequence_number: state.seq++,
             } as RespStreamEvent);
           } else {
-            const itemId = `fc_${state.id}`;
+            const itemId = `fc_${state.id}_${outputIndex}`;
             state.current = {
               type: "function_call",
               itemId,
@@ -770,8 +773,8 @@ export class ResponsesToChatCompletionConverter {
   /** Open a message output item and its first content part. */
   private openMessage(state: StreamState, kind: ContentKind, events: RespStreamEvent[]): void {
     state.messageStarted = true;
-    const itemId = `msg_${state.id}`;
-    const msgOutputIndex = state.outputIndex + state.toolCallCount;
+    const itemId = `msg_${state.id}_${state.outputIndex}`;
+    const msgOutputIndex = state.outputIndex;
     state.current = {
       type: "message",
       itemId,
@@ -1293,7 +1296,6 @@ export class ResponsesToChatCompletionConverter {
       output: [],
       current: null,
       messageStarted: false,
-      toolCallCount: 0,
       terminalEmitted: false,
     };
   }
