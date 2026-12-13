@@ -1274,7 +1274,7 @@ describe("ResponsesToMessagesConverter", () => {
       expect(reasoningDelta.delta).toBe("Thinking...");
     });
 
-    it("emits response.completed on message_stop", () => {
+    it.each([false, true])("emits response.completed with delayed cache usage %s", delayed => {
       const c = new ResponsesToMessagesConverter();
       c.convertStreamEvent({
         type: "message_start",
@@ -1314,8 +1314,8 @@ describe("ResponsesToMessagesConverter", () => {
           output_tokens_details: null,
           output_tokens: 5,
           input_tokens: null,
-          cache_creation_input_tokens: null,
-          cache_read_input_tokens: null,
+          cache_creation_input_tokens: delayed ? 2 : null,
+          cache_read_input_tokens: delayed ? 3 : null,
           server_tool_use: null,
         },
       });
@@ -1326,9 +1326,10 @@ describe("ResponsesToMessagesConverter", () => {
       expect(completed).toBeDefined();
       expect(completed.response.status).toBe("completed");
       expect(completed.response.access_programs).toBeNull();
-      expect(completed.response.usage.input_tokens_details.cache_write_tokens).toBeNull();
-      expect(completed.response.usage.total_tokens).toBe(15);
-      expect(completed.response.usage.input_tokens).toBe(10);
+      expect(completed.response.usage.input_tokens_details.cache_write_tokens).toBe(delayed ? 2 : null);
+      expect(completed.response.usage.input_tokens_details.cached_tokens).toBe(delayed ? 3 : 0);
+      expect(completed.response.usage.total_tokens).toBe(delayed ? 20 : 15);
+      expect(completed.response.usage.input_tokens).toBe(delayed ? 15 : 10);
       expect(completed.response.usage.output_tokens).toBe(5);
     });
 
@@ -2805,5 +2806,18 @@ describe("ResponsesToMessagesConverter", () => {
       expect(threw).toBe(true);
       expect(caught).toBeInstanceOf(TypeError);
     });
+  });
+});
+
+
+describe("reasoning budget limits", () => {
+  it("enforces a valid budget while preserving the requested maximum", () => {
+    const c = new ResponsesToMessagesConverter();
+    const request = { model: "m", input: "hi", reasoning: { effort: "high" as const } };
+    const result = c.convertRequest({ ...request, max_output_tokens: 1025 });
+    expect(result.max_tokens).toBe(1025);
+    expect(result.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
+    expect(() => c.convertRequest({ ...request, max_output_tokens: 1024 })).toThrow(/max_tokens greater than 1024/);
+    expect(c.convertRequest({ ...request, max_output_tokens: 10, reasoning: { effort: "none" } }).thinking).toEqual({ type: "disabled" });
   });
 });

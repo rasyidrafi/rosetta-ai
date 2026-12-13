@@ -666,6 +666,8 @@ export class ResponsesToMessagesConverter {
         if (usage.input_tokens != null) {
           state.inputTokens = usage.input_tokens;
         }
+        state.cacheReadTokens = usage.cache_read_input_tokens ?? state.cacheReadTokens;
+        state.cacheCreationTokens = usage.cache_creation_input_tokens ?? state.cacheCreationTokens;
         state.stopReason = event.delta.stop_reason;
         state.webSearchCount = usage.server_tool_use?.web_search_requests ?? state.webSearchCount;
         break;
@@ -1102,6 +1104,10 @@ export class ResponsesToMessagesConverter {
       return { type: "disabled" };
     }
 
+    if (maxOutputTokens <= 1024) {
+      throw new Error("Enabled thinking requires max_tokens greater than 1024");
+    }
+
     const effortRatioMap: Record<string, number> = {
       minimal: 0.1,
       low: 0.2,
@@ -1113,7 +1119,7 @@ export class ResponsesToMessagesConverter {
 
     const ratio = effortRatioMap[reasoning.effort] ?? effortRatioMap.minimal;
     const budget = Math.floor(maxOutputTokens * ratio);
-    return { type: "enabled", budget_tokens: Math.max(budget, 1024) };
+    return { type: "enabled", budget_tokens: Math.min(Math.max(budget, 1024), maxOutputTokens - 1) };
   }
 
   // --- Private: response helpers ---

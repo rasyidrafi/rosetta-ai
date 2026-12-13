@@ -609,7 +609,7 @@ describe("ChatCompletionToMessagesConverter", () => {
           messages: [{ role: "user", content: "Hi" }],
           reasoning_effort: "high",
         } as any);
-        expect(result.thinking).toEqual({ type: "enabled", budget_tokens: 10240 });
+        expect(result.thinking).toEqual({ type: "enabled", budget_tokens: 4095 });
       });
 
       it('maps "low" reasoning_effort to thinking enabled with small budget', () => {
@@ -732,7 +732,7 @@ describe("ChatCompletionToMessagesConverter", () => {
           messages: [{ role: "user", content: "Hi" }],
           reasoning_effort: "medium",
         } as any);
-        expect(result.thinking).toEqual({ type: "enabled", budget_tokens: 5120 });
+        expect(result.thinking).toEqual({ type: "enabled", budget_tokens: 4095 });
       });
     });
   });
@@ -1389,9 +1389,9 @@ describe("ChatCompletionToMessagesConverter", () => {
 
         const result = c.convertStreamEvent({ type: "message_stop" });
 
-        expect(result!.usage!.prompt_tokens).toBe(100);
+        expect(result!.usage!.prompt_tokens).toBe(150);
         expect(result!.usage!.completion_tokens).toBe(50);
-        expect(result!.usage!.total_tokens).toBe(150);
+        expect(result!.usage!.total_tokens).toBe(200);
         const details = result!.usage!.prompt_tokens_details as any;
         expect(details.cached_tokens).toBe(30);
         expect(details.ephemeral_5m_input_tokens).toBe(15);
@@ -1521,5 +1521,37 @@ describe("ChatCompletionToMessagesConverter", () => {
         expect(allDefined).toBe(true);
       });
     });
+  });
+});
+
+
+describe("thinking limits and inclusive cache usage", () => {
+  it("keeps valid budgets and caps larger ones without changing max tokens", () => {
+    const c = new ChatCompletionToMessagesConverter();
+    const request = { model: "m", messages: [{ role: "user" as const, content: "hi" }], reasoning_effort: "high" as const };
+    expect(c.convertRequest({ ...request, max_completion_tokens: 20000 }).thinking).toEqual({ type: "enabled", budget_tokens: 10240 });
+    const capped = c.convertRequest({ ...request, max_completion_tokens: 1025 });
+    expect(capped.max_tokens).toBe(1025);
+    expect(capped.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
+    expect(() => c.convertRequest({ ...request, max_completion_tokens: 1024 })).toThrow(/max_tokens greater than 1024/);
+    expect(c.convertRequest({ ...request, reasoning_effort: "none", max_completion_tokens: 10 }).thinking).toEqual({ type: "disabled" });
+  });
+
+  it.each(["start", "delta"])("includes cache totals once when first reported at %s", stage => {
+    const c = new ChatCompletionToMessagesConverter();
+    const usage = { ...baseUsage, input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 };
+    const json = c.convertResponse(makeMessage({ usage })).usage!;
+    const start = messageStart();
+    if (stage === "start") start.message.usage = usage;
+    c.convertStreamEvent(start);
+    c.convertStreamEvent({ type: "message_delta", delta: { stop_details: null, stop_reason: "end_turn", stop_sequence: null, container: null }, usage: stage === "delta" ? usage : { ...baseDeltaUsage, output_tokens: 2 } });
+    const stream = c.convertStreamEvent({ type: "message_stop" })!.usage!;
+    for (const result of [json, stream]) {
+      expect(result.prompt_tokens).toBe(15);
+      expect(result.completion_tokens).toBe(2);
+      expect(result.total_tokens).toBe(17);
+      expect(result.prompt_tokens_details?.cached_tokens).toBe(3);
+      expect((result.prompt_tokens_details as any).cache_creation_input_tokens).toBe(2);
+    }
   });
 });

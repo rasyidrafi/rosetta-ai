@@ -93,7 +93,7 @@ export class ChatCompletionToMessagesConverter {
       }
     }
     if (params.reasoning_effort != null) {
-      result.thinking = this.convertReasoningEffort(params.reasoning_effort as string);
+      result.thinking = this.convertReasoningEffort(params.reasoning_effort as string, result.max_tokens);
     }
     const metadataUserId = (params.metadata as Record<string, string> | null | undefined)?.user_id;
     if (metadataUserId != null || params.user != null) {
@@ -214,10 +214,12 @@ export class ChatCompletionToMessagesConverter {
     const webSearch = usage.server_tool_use?.web_search_requests ?? 0;
     const cacheCreation = usage.cache_creation_input_tokens ?? 0;
 
+    const inputTokens = usage.input_tokens + cacheRead + cacheCreation;
+
     return {
-      prompt_tokens: usage.input_tokens,
+      prompt_tokens: inputTokens,
       completion_tokens: usage.output_tokens,
-      total_tokens: usage.input_tokens + usage.output_tokens,
+      total_tokens: inputTokens + usage.output_tokens,
       prompt_tokens_details: {
         cached_tokens: cacheRead,
         ...{
@@ -426,6 +428,8 @@ export class ChatCompletionToMessagesConverter {
     if (usage.input_tokens != null) {
       state.inputTokens = usage.input_tokens;
     }
+    state.cacheReadTokens = usage.cache_read_input_tokens ?? state.cacheReadTokens;
+    state.cacheCreationInputTokens = usage.cache_creation_input_tokens ?? state.cacheCreationInputTokens;
     state.webSearchRequests = usage.server_tool_use?.web_search_requests ?? state.webSearchRequests;
 
     const delta: OpenAI.ChatCompletionChunk.Choice.Delta = { content: "" };
@@ -438,10 +442,11 @@ export class ChatCompletionToMessagesConverter {
 
   private handleMessageStop(): OpenAI.ChatCompletionChunk {
     const state = this.streamState;
+    const inputTokens = state.inputTokens + state.cacheReadTokens + state.cacheCreationInputTokens;
     const usage: OpenAI.CompletionUsage = {
-      prompt_tokens: state.inputTokens,
+      prompt_tokens: inputTokens,
       completion_tokens: state.outputTokens,
-      total_tokens: state.inputTokens + state.outputTokens,
+      total_tokens: inputTokens + state.outputTokens,
       prompt_tokens_details: {
         cached_tokens: state.cacheReadTokens,
         ...{
@@ -739,9 +744,12 @@ export class ChatCompletionToMessagesConverter {
     return {};
   }
 
-  private convertReasoningEffort(effort: string | null): Anthropic.ThinkingConfigParam {
+  private convertReasoningEffort(effort: string | null, maxTokens: number): Anthropic.ThinkingConfigParam {
     if (!effort || effort === "none" || effort === "minimal") {
       return { type: "disabled" };
+    }
+    if (maxTokens <= 1024) {
+      throw new Error("Enabled thinking requires max_tokens greater than 1024");
     }
     // Map OpenAI effort levels to Anthropic budget_tokens
     const budgetMap: Record<string, number> = {
@@ -752,7 +760,7 @@ export class ChatCompletionToMessagesConverter {
     };
     return {
       type: "enabled",
-      budget_tokens: budgetMap[effort] ?? 10240,
+      budget_tokens: Math.min(budgetMap[effort] ?? 10240, maxTokens - 1),
     };
   }
 }

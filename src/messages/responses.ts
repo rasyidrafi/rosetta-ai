@@ -61,7 +61,7 @@ export class MessagesToResponsesConverter {
       }
     }
     if (params.thinking) {
-      result.reasoning = this.convertThinking(params.thinking);
+      result.reasoning = this.convertThinking(params.thinking, params.output_config?.effort);
       // Ask the backend to return encrypted reasoning so we can reconstruct the
       // Anthropic thinking `signature` on the way back.
       result.include = ["reasoning.encrypted_content"];
@@ -79,7 +79,7 @@ export class MessagesToResponsesConverter {
       result.metadata = { user_id: params.metadata.user_id };
     }
     if (params.service_tier != null) {
-      result.service_tier = params.service_tier as any;
+      result.service_tier = (params.service_tier === "standard_only" ? "default" : params.service_tier) as any;
     }
     if (params.stream === true) {
       (result as any).stream = true;
@@ -574,16 +574,17 @@ export class MessagesToResponsesConverter {
   }
 
   private convertThinking(
-    thinking: Anthropic.ThinkingConfigParam
+    thinking: Anthropic.ThinkingConfigParam,
+    effort?: Anthropic.OutputConfig["effort"]
   ): OpenAI.Responses.ResponseCreateParams["reasoning"] {
-    if (thinking.type === "disabled") return { effort: "low" };
+    if (thinking.type === "disabled") return { effort: "none" };
     if (thinking.type === "enabled") {
       const budget = (thinking as Anthropic.ThinkingConfigEnabled).budget_tokens;
       if (budget <= 2048) return { effort: "low" };
       if (budget <= 5120) return { effort: "medium" };
       return { effort: "high" };
     }
-    return { effort: "medium" };
+    return { effort: effort ?? "medium" };
   }
 
   // --- Private: response helpers ---
