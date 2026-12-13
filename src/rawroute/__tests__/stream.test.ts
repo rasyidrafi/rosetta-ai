@@ -1,0 +1,138 @@
+import {
+  convertStreamBody,
+  drainSseFrames,
+  filterUnrequestedChatUsage,
+  isFailedStreamEvent,
+  isTerminalStreamEvent,
+  takeSseEvent,
+} from "../stream";
+import type { RosettaRoundTrip } from "../types";
+
+const encoder = new TextEncoder();
+function source(text: string) {
+  return new ReadableStream<Uint8Array>({
+    start(c) {
+      for (const part of [text.slice(0, 11), text.slice(11)]) c.enqueue(encoder.encode(part));
+      c.close();
+    },
+  });
+}
+const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+function converter() {
+  const flush = jest.fn(() => [{ type: "response.completed" }]);
+  const convert = jest.fn(() => []);
+  return {
+    instance: {
+      convertRequest: v => v,
+      convertResponse: v => v,
+      convertStreamEvent: convert,
+      flushTerminalEvents: flush,
+    } as RosettaRoundTrip,
+    flush,
+    convert,
+  };
+}
+
+test("frames split across CRLF boundaries and preserve original frames", () => {
+  expect(takeSseEvent("data: x\r\n\r").consumed).toBe(false);
+  const seen: unknown[] = [];
+  expect(drainSseFrames("event: x\r\ndata: one\r\ndata: two\r\n\r\ntail", e => seen.push(e))).toBe(
+    "tail"
+  );
+  expect(seen).toEqual([{ event: "x", data: "one\ntwo" }]);
+});
+
+test("EOF finalizes only after all requested chat choices finish", async () => {
+  const c = converter();
+  const text =
+    frame({ choices: [{ index: 0, finish_reason: "stop" }] }) +
+    frame({ choices: [{ index: 1, finish_reason: "stop" }] });
+  const result = await new Response(
+    convertStreamBody(source(text), c.instance, "openai-responses", new AbortController(), false, 2)
+  ).text();
+  expect(result).toContain("response.completed");
+  expect(c.flush).toHaveBeenCalledTimes(1);
+  const incomplete = converter();
+  await new Response(
+    convertStreamBody(
+      source(frame({ choices: [], usage: { total_tokens: 1 } })),
+      incomplete.instance,
+      "openai-responses",
+      new AbortController(),
+      false,
+      1
+    )
+  ).text();
+  expect(incomplete.flush).not.toHaveBeenCalled();
+});
+
+test("error terminates conversion without flush or chat DONE", async () => {
+  const c = converter();
+  const body =
+    frame({ error: { message: "synthetic failure", code: "bad_value" } }) + "data: [DONE]\n\n";
+  const result = await new Response(
+    convertStreamBody(source(body), c.instance, "openai-chat", new AbortController(), false, 1)
+  ).text();
+  expect(result).toContain("synthetic failure");
+  expect(result).not.toContain("[DONE]");
+  expect(c.flush).not.toHaveBeenCalled();
+  expect(c.convert).not.toHaveBeenCalled();
+  expect(isFailedStreamEvent("response.failed", {})).toBe(true);
+  expect(isTerminalStreamEvent("", { error: { message: "bad" } })).toBe(true);
+});
+
+test("filters usage-only chat frames", async () => {
+  const input =
+    frame({ choices: [], usage: { total_tokens: 2 } }) +
+    frame({ choices: [{ index: 0 }] }) +
+    "data: [DONE]\n\n";
+  const output = await new Response(
+    filterUnrequestedChatUsage(source(input), new AbortController())
+  ).text();
+  expect(output).not.toContain("total_tokens");
+  expect(output).toContain("[DONE]");
+});
+
+test("Responses stream errors have the SDK shape and the next sequence number", async () => {
+  const c = converter();
+  c.instance.convertStreamEvent = () => [
+    { type: "response.created", sequence_number: 0 },
+    { type: "response.in_progress", sequence_number: 1 },
+  ];
+  const body =
+    frame({ type: "message_start" }) +
+    frame({ type: "error", error: { message: "failed", code: "bad_request" } });
+  const result = await new Response(
+    convertStreamBody(source(body), c.instance, "openai-responses", new AbortController(), false)
+  ).text();
+  const events: unknown[] = [];
+  drainSseFrames(result, e => events.push(JSON.parse(e.data)));
+  expect(events.at(-1)).toEqual({
+    type: "error",
+    message: "failed",
+    code: "bad_request",
+    param: null,
+    sequence_number: 2,
+  });
+  expect(c.flush).not.toHaveBeenCalled();
+});
+
+test.each([
+  frame({ choices: [{ index: 0, finish_reason: false }] }),
+  frame({ error: "upstream failed" }) + "data: [DONE]\n\n",
+])("invalid finish or string error must not trigger a terminal success", async input => {
+  const c = converter();
+  const result = await new Response(
+    convertStreamBody(
+      source(input),
+      c.instance,
+      "openai-responses",
+      new AbortController(),
+      false,
+      1
+    )
+  ).text();
+  expect(c.flush).not.toHaveBeenCalled();
+  expect(result).not.toContain("response.completed");
+  if (input.includes("upstream failed")) expect(result).toContain('"message":"upstream failed"');
+});
