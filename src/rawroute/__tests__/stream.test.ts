@@ -1,5 +1,6 @@
 import {
   convertStreamBody,
+  createSseDecoder,
   drainSseFrames,
   filterUnrequestedChatUsage,
   isFailedStreamEvent,
@@ -32,6 +33,18 @@ function converter() {
     convert,
   };
 }
+
+test("stream observers decode split UTF-8 and flush the final unterminated event once", () => {
+  const seen: string[] = [];
+  const decoder = createSseDecoder(event => seen.push(event.data));
+  const bytes = encoder.encode("data: é\r\n\r\ndata: end");
+  decoder.write(bytes.slice(0, 7));
+  decoder.write(bytes.slice(7));
+  expect(seen).toEqual(["é"]);
+  decoder.finish();
+  decoder.finish();
+  expect(seen).toEqual(["é", "end"]);
+});
 
 test("frames split across CRLF boundaries and preserve original frames", () => {
   expect(takeSseEvent("data: x\r\n\r").consumed).toBe(false);

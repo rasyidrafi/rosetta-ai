@@ -77,6 +77,26 @@ export function drainSseFrames(buffer: string, consume: (event: ParsedSseEvent) 
   }
 }
 
+/** Stateful UTF-8 framing shared by usage accounting and response affinity. */
+export function createSseDecoder(
+  consume: (event: ParsedSseEvent) => void,
+  pendingLimit = Infinity
+) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return {
+    write(chunk: Uint8Array) {
+      buffer = drainSseFrames(buffer + decoder.decode(chunk, { stream: true }), consume);
+      if (buffer.length > pendingLimit) buffer = "";
+    },
+    finish() {
+      buffer += decoder.decode();
+      if (buffer && buffer.length <= pendingLimit) drainSseFrames(buffer + "\n\n", consume);
+      buffer = "";
+    },
+  };
+}
+
 const terminalTypes = [
   "message_stop",
   "response.completed",

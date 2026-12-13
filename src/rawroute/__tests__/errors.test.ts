@@ -1,4 +1,13 @@
-import { makeClientError, upstreamErrorDetails } from "../errors";
+import { makeClientError, probeFailureMessage, upstreamErrorDetails } from "../errors";
+
+test("policy probes extract safe provider details from JSON or plain text", () => {
+  expect(probeFailureMessage('{"detail":"Unsupported service tier"}')).toBe(
+    "Unsupported service tier"
+  );
+  expect(probeFailureMessage("Temporarily busy")).toBe("Temporarily busy");
+  expect(probeFailureMessage("invalid key sk-abc123")).toBe("The provider returned an error.");
+  expect(probeFailureMessage("")).toBeUndefined();
+});
 
 test("extracts nested response errors and Codex detail", () => {
   expect(

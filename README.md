@@ -1,10 +1,22 @@
 # rosetta-ai
 
+This is the RawRoute fork of [ZenMux/rosetta-ai](https://github.com/ZenMux/rosetta-ai).
+The `rawroute` branch fixes Chat, Responses and Messages conversion. RawRoute-specific
+request policy, SSE handling, error translation and usage extraction live in `src/rawroute/`.
+RawRoute pins this repository as a submodule and installs the private Bun package
+from `src/`. No npm release is required.
+
+To update, fetch ZenMux as `upstream`, merge a reviewed upstream tag into
+`rawroute`, and keep the version and runtime dependencies in `src/package.json`
+aligned with the root manifest. Run `npm ci`, `npm run typecheck`, `npm run lint`,
+`npm run format:check`, `npm test` and `npm run build`. Push the fork commit before
+updating the submodule pointer and running RawRoute’s gateway tests.
+
 Universal translator between AI provider protocols.
 
 Convert between OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Google Gemini APIs — with full support for tool calling, multimodal content, extended thinking, web search, grounding, and streaming.
 
-## Install
+## Install the upstream package
 
 ```bash
 npm install @zenmux/rosetta-ai

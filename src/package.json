@@ -1,0 +1,17 @@
+{
+  "name": "@zenmux/rosetta-ai",
+  "version": "1.0.44",
+  "private": true,
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./index.ts",
+    "./rawroute": "./rawroute/index.ts",
+    "./rawroute/policy": "./rawroute/policy.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.132.1",
+    "@google/genai": "3.2.0",
+    "openai": "7.32.0",
+    "zod": "4.4.3"
+  }
+}

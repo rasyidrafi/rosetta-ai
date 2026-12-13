@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "providers": {
+    "ccs.halotec.my.id": {
+      "models": {
+        "gpt-6-astra": {
+          "openai-responses": {
+            "systemRole": "developer",
+            "reasoningEffort": { "fallback": { "none": "low" } }
+          }
+        },
+        "gpt-6-luna": {
+          "openai-responses": {
+            "systemRole": "developer"
+          }
+        },
+        "gpt-6.1-sol": {
+          "openai-responses": {
+            "systemRole": "developer",
+            "reasoningEffort": { "fallback": { "none": "low" } }
+          }
+        },
+        "gpt-6.1-terra": {
+          "openai-responses": {
+            "systemRole": "developer"
+          }
+        },
+        "gpt-6.2-astra": {
+          "openai-responses": {
+            "systemRole": "developer",
+            "reasoningEffort": { "fallback": { "none": "low" } }
+          }
+        },
+        "gpt-6.2-sol": {
+          "openai-responses": {
+            "systemRole": "developer",
+            "reasoningEffort": { "fallback": { "none": "low" } }
+          }
+        },
+        "gpt-6.3-astra": {
+          "openai-responses": {
+            "systemRole": "developer",
+            "reasoningEffort": { "fallback": { "none": "low" } }
+          }
+        }
+      }
+    }
+  }
+}
