@@ -1106,6 +1106,52 @@ describe("ResponsesToChatCompletionConverter", () => {
       expect(done.slice(0, 2).map(e => e.item.call_id)).toEqual(["a", "b"]);
     });
 
+    it.each([
+      ["repeated", "lookup", "lookup", "lookup"],
+      ["split", "lookup", "look", "up"],
+      ["overlapping", "ssh_exec", "s", "sh_exec"],
+      ["cumulative", "ssh_exec", "s", "ssh_exec"],
+    ])(
+      "preserves %s Chat tool identities across parallel deltas",
+      (shape, declared, prefix, suffix) => {
+        const c = new ResponsesToChatCompletionConverter();
+        c.convertRequest({
+          model: "chat",
+          input: "go",
+          tools: [
+            { type: "function", name: declared, parameters: { type: "object" }, strict: false },
+          ],
+        });
+        const send = (name: string, args: string) =>
+          c.convertStreamChunk(
+            makeChunk({
+              delta: {
+                tool_calls: [0, 1].map(index => ({
+                  index,
+                  id: "call_" + index,
+                  type: "function" as const,
+                  function: { name, arguments: args },
+                })),
+              },
+            })
+          );
+        const first = send(prefix, shape === "repeated" ? '{"x":' : "");
+        const next = send(suffix, shape === "repeated" ? "1}" : '{"x":1}');
+        const events: any[] = [
+          ...first,
+          ...next,
+          ...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })),
+        ];
+        const added = events.filter(e => e.type === "response.output_item.added");
+        expect(added.map(e => [e.item.call_id, e.item.name])).toEqual([
+          ["call_0", declared],
+          ["call_1", declared],
+        ]);
+        const done = events.filter(e => e.type === "response.function_call_arguments.done");
+        expect(done.map(e => e.arguments)).toEqual(['{"x":1}', '{"x":1}']);
+      }
+    );
+
     it.each([true, false])("preserves %s interleaved tool calls", parallel => {
       const c = new ResponsesToChatCompletionConverter();
       const chunk = (calls: any[]) => makeChunk({ delta: { tool_calls: calls } as any });

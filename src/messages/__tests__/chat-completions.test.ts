@@ -1199,6 +1199,56 @@ describe("MessagesToChatCompletionConverter", () => {
       expect(blocks.slice(0, 2).map(e => e.content_block.id)).toEqual(["a", "b"]);
     });
 
+    it.each([
+      ["repeated", "lookup", "lookup", "lookup"],
+      ["split", "lookup", "look", "up"],
+      ["overlapping", "ssh_exec", "s", "sh_exec"],
+      ["cumulative", "ssh_exec", "s", "ssh_exec"],
+    ])(
+      "preserves %s Chat tool identities across parallel deltas",
+      (shape, declared, prefix, suffix) => {
+        const c = new MessagesToChatCompletionConverter();
+        c.convertRequest({
+          model: "chat",
+          messages: [{ role: "user", content: "go" }],
+          max_tokens: 4096,
+          tools: [{ name: declared, input_schema: { type: "object" } }],
+        });
+        const send = (name: string, args: string) =>
+          c.convertStreamChunk(
+            makeChunk({
+              delta: {
+                tool_calls: [0, 1].map(index => ({
+                  index,
+                  id: "call_" + index,
+                  type: "function" as const,
+                  function: { name, arguments: args },
+                })),
+              },
+            })
+          );
+        const first = send(prefix, shape === "repeated" ? '{"x":' : "");
+        const next = send(suffix, shape === "repeated" ? "1}" : '{"x":1}');
+        const events: any[] = [
+          ...first,
+          ...next,
+          ...c.convertStreamChunk(makeChunk({ finish_reason: "tool_calls" })),
+        ];
+        const starts = events.filter(e => e.type === "content_block_start");
+        expect(starts.map(e => [e.content_block.id, e.content_block.name])).toEqual([
+          ["call_0", declared],
+          ["call_1", declared],
+        ]);
+        for (const index of [0, 1]) {
+          const args = events
+            .filter(e => e.type === "content_block_delta" && e.index === index)
+            .map(e => e.delta.partial_json)
+            .join("");
+          expect(args).toBe('{"x":1}');
+        }
+      }
+    );
+
     it.each([true, false])("preserves %s interleaved tool calls", parallel => {
       const c = new MessagesToChatCompletionConverter();
       const chunk = (calls: any[]) => makeChunk({ delta: { tool_calls: calls } as any });

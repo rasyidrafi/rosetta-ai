@@ -134,6 +134,7 @@ export class ResponsesToChatCompletionConverter {
       const { tools, webSearchOptions } = this.convertTools(params.tools);
       if (tools.length > 0) {
         result.tools = tools;
+        this.toolOrder = new ChatToolOrder(tools);
       }
       if (webSearchOptions) {
         result.web_search_options = webSearchOptions;

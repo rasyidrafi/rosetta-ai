@@ -14,14 +14,38 @@ type PendingTool = {
   fragments: string[];
 };
 
+// Providers can send the same identity again, a cumulative prefix, or its remaining suffix.
+function mergeIdentity(current: string, part?: string, names?: readonly string[]) {
+  if (!part || !current) return part || current;
+  const joined = current + part;
+  if (!part.startsWith(current)) return joined;
+  // An overlapping suffix can look cumulative ("s" + "sh_exec").
+  if (names && !names.includes(part) && names.some(name => name.startsWith(joined))) return joined;
+  return part;
+}
+
 /** Keep the first tool streaming and serialize later tools before following content. */
 export class ChatToolOrder {
+  private readonly names: string[];
   private firstIndex?: number;
   private firstStarted = false;
   private pending = new Map<number, PendingTool>();
   // Reserve each later tool's position when it first appears. Its remaining
   // argument fragments may arrive after subsequent text or other tools.
   private following: (Chunk | number)[] = [];
+
+  constructor(tools: OpenAI.ChatCompletionTool[] = []) {
+    this.names = tools.map(tool =>
+      tool.type === "function" ? tool.function.name : tool.custom.name
+    );
+  }
+
+  // A start event cannot be renamed. Hold a prefix of a declared tool until
+  // the remaining name arrives, without delaying a complete first call.
+  private awaitingName(tool: PendingTool) {
+    if (tool.fragments.length && this.names.includes(tool.name)) return false;
+    return this.names.some(name => name !== tool.name && name.startsWith(tool.name));
+  }
 
   private toolChunk(chunk: Chunk, call: ToolDelta): Chunk {
     return {
@@ -73,8 +97,16 @@ export class ChatToolOrder {
     if (calls?.length) {
       for (const call of calls) {
         if (this.firstIndex === undefined) this.firstIndex = call.index;
+        const fragment = call.custom?.input ?? call.function?.arguments;
         if (call.index === this.firstIndex && this.firstStarted) {
-          result.push(this.toolChunk(chunk, call));
+          // Some providers repeat the ID and name alongside each arguments delta.
+          // Only the input belongs to a tool that has already started.
+          if (fragment) {
+            const delta = call.custom
+              ? { custom: { input: fragment } }
+              : { function: { arguments: fragment } };
+            result.push(this.toolChunk(chunk, { index: call.index, ...delta }));
+          }
           continue;
         }
         let tool = this.pending.get(call.index);
@@ -83,13 +115,12 @@ export class ChatToolOrder {
           this.pending.set(call.index, tool);
           this.following.push(call.index);
         }
-        if (call.id) tool.id += call.id;
+        tool.id = mergeIdentity(tool.id, call.id);
         if (call.type) tool.type = call.type;
         if (call.type === "custom" || call.custom) tool.custom = true;
-        tool.name += call.custom?.name ?? call.function?.name ?? "";
-        const fragment = call.custom?.input ?? call.function?.arguments;
+        tool.name = mergeIdentity(tool.name, call.custom?.name ?? call.function?.name, this.names);
         if (fragment) tool.fragments.push(fragment);
-        if (call.index === this.firstIndex && tool.id && tool.name) {
+        if (call.index === this.firstIndex && tool.id && tool.name && !this.awaitingName(tool)) {
           result.push(this.toolChunk(chunk, this.assembled(call.index, tool)));
           this.pending.delete(call.index);
           this.firstStarted = true;
