@@ -16,6 +16,64 @@ Universal translator between AI provider protocols.
 
 Convert between OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Google Gemini APIs — with full support for tool calling, multimodal content, extended thinking, web search, grounding, and streaming.
 
+## Realtime
+
+Install this fork's tarball (`npm run build`, then `npm pack`) in the consuming
+app. The public upstream package does not include these subpaths. The browser
+helper uses explicit caller-supplied tracks and a temporary RawRoute credential.
+Here `ticket` is the JSON result of a backend request to
+`POST /v1/realtime/client_secrets`. Obtain media permission before requesting the
+short-lived ticket.
+
+```ts
+import { connectRealtime } from "@zenmux/rosetta-ai/realtime/browser"
+
+const call = await connectRealtime({
+  baseURL: "https://gateway.example/v1",
+  clientSecret: ticket.value,
+  session: ticket.session,
+  tracks: { audio: microphoneTrack }, // include video: screenTrack for Skydive
+  skydiveFormat: "openai",
+  onTrack({ track }) { audioElement.srcObject = new MediaStream([track]) },
+  onEvent(event) { handleEvent(event) },
+})
+// Play the audio element in response to a user gesture.
+// Call await call.close() on hangup. Stop owned capture tracks on failure too.
+void call.closed.then(() => microphoneTrack.stop())
+```
+
+The transport-free exports in `@zenmux/rosetta-ai/realtime` keep state per call.
+
+- `createLiveTranslator({model, sessionId, instructions})` converts Codex V3
+  transcripts, turns and delegations to a subset of GA Realtime events. WebRTC
+  initializes the session and carries media directly. Forward `fromProvider(frame)`
+  to the app. Route `fromClient(frame).upstream` to the provider and
+  `.downstream` to the app. Responses and item IDs are synthetic. User text
+  appends context. Provider-controlled turns do not support explicit
+  `response.create`, cancellation, format changes or arbitrary tool registration.
+  `decodeLiveEvent` retains native frames for unrecognized events and reflections.
+- `createSkydiveTranslator()` provides `input.text`, `computer.call`,
+  `computer.result`, cancellation and native extension events. Send
+  `computer.flush` after cancellation to release buffered results. The helper
+  does this automatically. `createSkydiveRealtimeTranslator()` or the browser
+  option `skydiveFormat: "openai"` maps user text and ready commands to GA
+  message and function events. Safety, cancellation and acknowledgement
+  notifications remain extensions. The translator never executes actions.
+
+For a `response.function_call_arguments.done` event, inspect `name`, parse
+`arguments` and apply your own permission checks. Live sends `delegate_task`
+with `{task}`. Return a text result. Skydive sends `computer_action` with
+`{action}`. Return a JSON string such as `{"status":"succeeded"}` or
+`{"status":"failed","code":"execution_failed"}`. Preserve the provider's
+`call_id`. Acknowledge only actions actually completed by the app.
+
+```ts
+call.send({
+  type: "conversation.item.create",
+  item: { type: "function_call_output", call_id: event.call_id, output: result },
+})
+```
+
 ## Install the upstream package
 
 ```bash

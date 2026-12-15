@@ -6,7 +6,9 @@
   "exports": {
     ".": "./index.ts",
     "./rawroute": "./rawroute/index.ts",
-    "./rawroute/policy": "./rawroute/policy.ts"
+    "./rawroute/policy": "./rawroute/policy.ts",
+    "./realtime": "./realtime/index.ts",
+    "./realtime/browser": "./realtime/browser.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.132.1",

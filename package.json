@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./realtime": {
+      "types": "./dist/realtime/index.d.ts",
+      "default": "./dist/realtime/index.js"
+    },
+    "./realtime/browser": {
+      "types": "./dist/realtime/browser.d.ts",
+      "default": "./dist/realtime/browser.js"
     }
   },
   "files": [
