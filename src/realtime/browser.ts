@@ -15,6 +15,12 @@ export type RealtimeBrowserOptions = {
   signal?: AbortSignal;
 };
 
+export type RealtimeDisconnectReason =
+  | { type: "hangup" | "aborted" | "timeout" | "screen-ended" | "transport-error" | "application-error" }
+  | { type: "peer"; state: RTCPeerConnectionState }
+  | { type: "socket"; code?: number; reason?: string }
+  | { type: "session.closed"; event: SkydiveFrame };
+
 /**
  * Connect using a short-lived secret obtained from your backend. Tracks must be
  * supplied by the caller; this helper never captures media or executes actions.
@@ -54,11 +60,22 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
   const closed = new Promise<void>(resolve => {
     notifyClosed = resolve;
   });
+  let notifyDisconnected!: (reason: RealtimeDisconnectReason) => void;
+  const disconnected = new Promise<RealtimeDisconnectReason>(resolve => {
+    notifyDisconnected = resolve;
+  });
   let ws: WebSocket | undefined;
   let dc: RTCDataChannel | undefined;
   let location: string | undefined;
   let closing: Promise<void> | undefined;
   let released = false;
+  let videoTrack = options.tracks.video;
+  let audioTrack = options.tracks.audio;
+  let muted = false;
+  let audioSender: RTCRtpSender;
+  let videoSender: RTCRtpSender | undefined;
+  let audioChange = Promise.resolve();
+  let videoChange = Promise.resolve();
   const release = () => {
     if (!location || released) return Promise.resolve();
     released = true;
@@ -79,26 +96,30 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
       ? createSkydiveRealtimeTranslator()
       : createSkydiveTranslator()
     : undefined;
-  const close = (): Promise<void> => {
+  const finish = (reason: RealtimeDisconnectReason): Promise<void> => {
     if (closing) return release().then(() => closing);
     closing = Promise.resolve();
     clearTimeout(timeout);
     abort.abort();
     options.signal?.removeEventListener("abort", cancelled);
-    options.tracks.video?.removeEventListener("ended", cancelled);
+    videoTrack?.removeEventListener("ended", screenEnded);
     dc?.close();
     // A claimed socket owns the call. Closing it already schedules hangup.
     if (ws?.readyState === WebSocket.OPEN) released = true;
     ws?.close();
     pc.close();
     notifyClosed();
+    notifyDisconnected(reason);
     closing = release();
     return closing;
   };
-  const timeout = setTimeout(() => void close(), 45_000);
+  const close = () => finish({ type: "hangup" });
+  const timeout = setTimeout(() => void finish({ type: "timeout" }), 45_000);
   const cancelled = () => {
-    void close();
+    void finish({ type: "aborted" });
   };
+  const screenEnded = () => void finish({ type: "screen-ended" });
+  const screenIsEnded = (track: MediaStreamTrack) => track.readyState === "ended";
   options.signal?.addEventListener("abort", cancelled, { once: true });
   const check = () => {
     if (abort.signal.aborted || options.signal?.aborted)
@@ -139,9 +160,9 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
   const dispatch = (callback: () => unknown) => {
     try {
       const result = callback();
-      if (result instanceof Promise) void result.catch(() => close());
+      if (result instanceof Promise) void result.catch(() => finish({ type: "application-error" }));
     } catch (error) {
-      void close();
+      void finish({ type: "application-error" });
       throw error;
     }
   };
@@ -156,7 +177,7 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
         ? translator.fromProvider(frame as SkydiveFrame)
         : [frame as SkydiveFrame];
     } catch {
-      void close();
+      void finish({ type: "transport-error" });
       dispatch(() =>
         options.onEvent({ type: "transport.error", message: "Invalid realtime message" })
       );
@@ -168,7 +189,7 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
         sessionReady = true;
         ready.dispatchEvent(new Event("ready"));
       }
-      if (item.type === "session.closed") void close();
+      if (item.type === "session.closed") void finish({ type: "session.closed", event: item });
       dispatch(() => options.onEvent(item));
       try {
         if (translator && item.type === "computer.cancelled")
@@ -183,14 +204,15 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
     check();
     pc.ontrack = event => dispatch(() => options.onTrack?.(event));
     pc.onconnectionstatechange = () => {
-      if (["failed", "closed", "disconnected"].includes(pc.connectionState)) void close();
+      if (["failed", "closed", "disconnected"].includes(pc.connectionState))
+        void finish({ type: "peer", state: pc.connectionState });
     };
-    if (options.tracks.audio) pc.addTransceiver(options.tracks.audio, { direction: "sendrecv" });
-    else pc.addTransceiver("audio", { direction: "recvonly" });
+    audioSender = pc.addTransceiver(options.tracks.audio ?? "audio", { direction: "sendrecv" }).sender;
     if (options.tracks.video) {
-      options.tracks.video.addEventListener("ended", cancelled, { once: true });
+      options.tracks.video.addEventListener("ended", screenEnded, { once: true });
       if (options.tracks.video.readyState === "ended") throw new Error("Screen sharing has ended");
       const transceiver = pc.addTransceiver(options.tracks.video, { direction: "sendonly" });
+      videoSender = transceiver.sender;
       if (skydive) {
         const codecs =
           RTCRtpSender.getCapabilities("video")?.codecs.filter(c =>
@@ -206,10 +228,10 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
         ? pc.createDataChannel("oai-events")
         : pc.createDataChannel("", { negotiated: true, id: 0, ordered: true });
       dc.onclose = () => {
-        void close();
+        void finish({ type: "transport-error" });
       };
       dc.onerror = () => {
-        void close();
+        void finish({ type: "transport-error" });
       };
       dc.onmessage = event => receive(event.data);
     }
@@ -256,11 +278,11 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
     wsURL.searchParams.set("call_id", callId);
     if (!dc) wsURL.searchParams.set("format", "openai");
     ws = new WebSocket(wsURL.href, ["realtime", `openai-insecure-api-key.${options.clientSecret}`]);
-    ws.onclose = () => {
-      void close();
+    ws.onclose = event => {
+      void finish({ type: "socket", code: event?.code, reason: event?.reason });
     };
     ws.onerror = () => {
-      void close();
+      void finish({ type: "transport-error" });
     };
     if (!dc) ws.onmessage = event => receive(event.data);
     await wait(ws, "open", ["error", "close"], () => ws?.readyState === WebSocket.OPEN);
@@ -274,6 +296,46 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
     return {
       peerConnection: pc,
       closed,
+      disconnected,
+      setMuted(value: boolean): Promise<void> {
+        const change = audioChange.then(async () => {
+          check();
+          await audioSender.replaceTrack(value ? null : audioTrack ?? null);
+          check();
+          muted = value;
+        });
+        audioChange = change.catch(() => {});
+        return change;
+      },
+      replaceAudioTrack(track: MediaStreamTrack | null): Promise<void> {
+        if (track && (track.kind !== "audio" || track.readyState === "ended"))
+          return Promise.reject(new Error("Expected a live audio track"));
+        const change = audioChange.then(async () => {
+          check();
+          if (!muted) await audioSender.replaceTrack(track);
+          check();
+          audioTrack = track ?? undefined;
+        });
+        audioChange = change.catch(() => {});
+        return change;
+      },
+      replaceVideoTrack(track: MediaStreamTrack): Promise<void> {
+        if (!videoSender) return Promise.reject(new Error("Video requires an existing Skydive video track"));
+        if (track.kind !== "video" || track.readyState === "ended")
+          return Promise.reject(new Error("Expected a live video track"));
+        const change = videoChange.then(async () => {
+          check();
+          if (track.readyState === "ended") throw new Error("Screen sharing has ended");
+          await videoSender!.replaceTrack(track);
+          check();
+          videoTrack?.removeEventListener("ended", screenEnded);
+          videoTrack = track;
+          track.addEventListener("ended", screenEnded, { once: true });
+          if (screenIsEnded(track)) screenEnded();
+        });
+        videoChange = change.catch(() => {});
+        return change;
+      },
       send(event: SkydiveFrame) {
         check();
         if (translator) {
@@ -293,3 +355,4 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
     throw error;
   }
 }
+export * from "./calling";

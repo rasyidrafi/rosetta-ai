@@ -169,3 +169,81 @@ test("closure is terminal in both directions", () => {
   expect(t.start()).toEqual([]);
   expect(t.fromClient({ type: "input_audio_buffer.append", audio: "AAE=" }).upstream).toEqual([]);
 });
+
+test("initial context retains roles and delegation acknowledgement setting", () => {
+  const t = createLiveTranslator({
+    model: "m",
+    sessionId: "s",
+    delegationAckFiller: false,
+    initialItems: [
+      { role: "developer", text: "rules" },
+      { role: "assistant", text: "previous" },
+    ],
+  });
+  expect(t.start()).toEqual([
+    {
+      type: "session.update",
+      session: {
+        delegation: { type: "client", ack_filler: false },
+        initial_items: [
+          { type: "message", role: "developer", content: [{ type: "input_text", text: "rules" }] },
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "previous" }],
+          },
+        ],
+      },
+    },
+  ]);
+});
+
+test("speech and incremental delegation use the Codex context channels", () => {
+  const t = make();
+  const text = "😀".repeat(130);
+  const speech = t.fromClient({ type: "speech.append", text }).upstream;
+  expect(speech.every(f => f.type === "session.context.append" && f.channel === "speakable")).toBe(
+    true
+  );
+  expect(speech.map(f => (f.content as { text: string }[])[0].text).join("")).toBe(text);
+  expect(
+    speech.every(
+      f => new TextEncoder().encode((f.content as { text: string }[])[0].text).length <= 500
+    )
+  ).toBe(true);
+  t.fromProvider({
+    type: "delegation.created",
+    item: { id: "d", type: "delegation", target: "client", content: [] },
+  });
+  expect(
+    t.fromClient({ type: "delegation.progress", call_id: "d", text: "working" }).upstream
+  ).toEqual([
+    {
+      type: "delegation.context.append",
+      delegation_item_id: "d",
+      channel: "commentary",
+      content: [{ type: "input_text", text: "working" }],
+    },
+  ]);
+  expect(
+    t.fromClient({ type: "delegation.complete", call_id: "d", text: "done" }).upstream
+  ).toEqual([
+    {
+      type: "delegation.context.append",
+      delegation_item_id: "d",
+      channel: "speakable",
+      content: [{ type: "input_text", text: "done" }],
+    },
+  ]);
+  expect(
+    t.fromClient({ type: "delegation.progress", call_id: "d", text: "late" }).downstream[0].type
+  ).toBe("error");
+});
+
+test("native events are opt-in and closing sends the documented wire control", () => {
+  const t = createLiveTranslator({ model: "m", sessionId: "s", emitNativeEvents: true });
+  const frame = { type: "turn.delta", turn: { extra: 42 } };
+  expect(t.fromProvider(frame)).toMatchObject([{ type: "live.event", frame }]);
+  expect(t.fromClient({ type: "session.close" }).upstream).toEqual([{ type: "session.close" }]);
+  expect(t.fromClient({ type: "speech.append", text: "late" }).downstream[0].type).toBe("error");
+});

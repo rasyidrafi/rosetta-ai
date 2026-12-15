@@ -631,3 +631,58 @@ and can be sent back unchanged in standard Messages history; no custom step enve
 Media outputs and audio/video input blocks are rejected. Empty stateless native IDs are accepted
 and a client message ID is generated. Unspecified native `incomplete` results retain a null stop
 reason instead of inventing a token-limit cause.
+
+### Switching calls
+
+Use this fork's browser entry point. Implement /my-app/ticket in your authenticated
+backend. Forward the JSON body to POST /v1/realtime/client_secrets with your
+gateway bearer key and return only the short-lived value to the browser.
+Supply your own callbacks and media tracks.
+
+```ts
+import { createRealtimeCalling } from "@zenmux/rosetta-ai/realtime/browser"
+
+const calls = createRealtimeCalling({
+  baseURL: "https://gateway.example/v1",
+  async issueSecret(session, signal) {
+    const r = await fetch("/my-app/ticket", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session }), signal,
+    })
+    if (!r.ok) throw new Error("Ticket failed " + r.status)
+    return (await r.json()).value
+  },
+  onTrack({ track }) { audioElement.srcObject = new MediaStream([track]) },
+  onTranscript: saveTimeline,
+  onEvent: showEvent,
+  delegate_task: async (args, { signal, progress }) => {
+    await progress("Checking")
+    return runMyAgent(args, signal)
+  },
+  computer_action: ({ action }, { signal }) => runMyScreenTool(action, signal),
+  tools: { lookup: (args, { signal }) => lookup(args, signal) },
+})
+await calls.switch({
+  session: { type: "realtime", model: "codex/gpt-live-1.1-codex" },
+  tracks: { audio: microphoneTrack },
+})
+calls.send({ type: "speech.append", text: "The report is ready." })
+// On a screen-share gesture, obtain screenTrack and switch.
+await calls.switch({
+  session: { type: "realtime", model: "codex/skydive", drawing: true,
+    instructions: "Use ink to annotate the shared window." },
+  tracks: { audio: microphoneTrack, video: screenTrack },
+})
+calls.text("Mark the title")
+await calls.close()
+```
+
+Return a computer result with status "succeeded" or "failed". Your app renders
+ink, executes allowed actions and owns media playback and capture. Stop owned
+tracks on exit, including error paths. Use setMuted, replaceAudioTrack and
+replaceVideoTrack during a call. Switching closes the prior connection and
+carries finalized transcript context into a new session. Pass a saved timeline
+to restore context after reload. Live uses client delegation. Skydive tools
+handle provider tool.call events by name when received. Registering a callback
+does not advertise arbitrary tools to the upstream model. Skydive uses the
+experimental macOS signaling contract even if the client runs elsewhere.

@@ -125,6 +125,10 @@ export function createLiveTranslator(options: {
   model: string;
   sessionId: string;
   instructions?: string;
+  initialItems?: { role: "user" | "developer" | "assistant"; text: string }[];
+  delegationAckFiller?: boolean;
+  /** Also deliver untouched provider frames as live.event, including reflections. */
+  emitNativeEvents?: boolean;
 }) {
   let seq = 0,
     started = false,
@@ -240,161 +244,222 @@ export function createLiveTranslator(options: {
           type: "session.update",
           session: {
             ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
-            delegation: { type: "client" },
+            delegation: {
+              type: "client",
+              ...(options.delegationAckFiller !== undefined
+                ? { ack_filler: options.delegationAckFiller }
+                : {}),
+            },
+            ...(options.initialItems?.length
+              ? {
+                  initial_items: options.initialItems.map(item => ({
+                    type: "message",
+                    role: item.role,
+                    content: [
+                      {
+                        type: item.role === "assistant" ? "output_text" : "input_text",
+                        text: item.text,
+                      },
+                    ],
+                  })),
+                }
+              : {}),
           },
         },
       ];
     },
     fromProvider(frame: Frame): Frame[] {
       if (closed) return [];
-      const e = decodeLiveEvent(frame),
-        out: Frame[] = [];
-      switch (e.kind) {
-        case "session": {
-          const type = sessionReported ? "session.updated" : "session.created";
-          sessionReported = true;
-          return [event(type, { session: session() })];
-        }
-        case "transcript":
-          if (e.role === "user") {
-            if (!inputId) {
-              inputId = e.id || id("item");
-              out.push(
-                event("conversation.item.added", {
-                  item: {
-                    id: inputId,
-                    type: "message",
-                    role: "user",
-                    status: "in_progress",
-                    content: [{ type: "input_audio" }],
-                  },
-                })
-              );
-            }
-            out.push(
-              event("conversation.item.input_audio_transcription.delta", {
-                item_id: inputId,
-                content_index: 0,
-                delta: e.text,
-              })
-            );
-          } else {
-            const o = ensureOutput(out);
-            out.push(
-              event("response.output_audio_transcript.delta", { ...refs(o), delta: e.text })
-            );
-          }
-          return out;
-        case "audio": {
-          const o = ensureOutput(out);
-          o.audio = true;
-          out.push(event("response.output_audio.delta", { ...refs(o), delta: e.audio }));
-          return out;
-        }
-        case "turn_done":
-          if (e.role === "user") {
-            const itemId = inputId ?? e.id ?? id("item");
-            if (!inputId)
-              out.push(
-                event("conversation.item.added", {
-                  item: {
-                    id: itemId,
-                    type: "message",
-                    role: "user",
-                    status: "in_progress",
-                    content: [{ type: "input_audio" }],
-                  },
-                })
-              );
-            inputId = undefined;
-            return [
-              ...out,
-              event("conversation.item.input_audio_transcription.completed", {
-                item_id: itemId,
-                content_index: 0,
-                transcript: e.text,
-              }),
-              event("conversation.item.done", {
-                item: {
-                  id: itemId,
-                  type: "message",
-                  role: "user",
-                  status: "completed",
-                  content: [{ type: "input_audio", transcript: e.text }],
-                },
-              }),
-            ];
-          }
-          finish(out, e.text);
-          return out;
-        case "delegation": {
-          if (seen.has(e.id)) return [];
-          seen.add(e.id);
-          pending.add(e.id);
-          return functionCallEvents("delegate_task", e.id, { task: e.text }, id, event);
-        }
-        case "error":
-          return [event("error", { error: e.error })];
-        case "invalid":
-          return [error(`Invalid Live event: ${e.message}`)];
-        case "closed":
-          closed = true;
-          pending.clear();
-          seen.clear();
-          output = undefined;
-          return [event("session.closed", { session: session() })];
-        case "reflection":
-          return [];
-        case "unknown":
-          return [error(`Unsupported Live event: ${String(frame.type)}`)];
-      }
+      const translated = translateProvider(frame);
+      return options.emitNativeEvents
+        ? [...translated, event("live.event", { frame })]
+        : translated;
     },
     fromClient(frame: Frame): { upstream: Frame[]; downstream: Frame[] } {
       const reject = (message: string) => ({ upstream: [], downstream: [error(message, frame)] });
       if (closed) return reject("Live session has closed");
-      if (frame.type === "input_audio_buffer.append") {
-        if (
-          !str(frame.audio) ||
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(frame.audio)
-        )
-          return reject("Invalid base64 audio");
-        return { upstream: [{ type: "input_audio.append", audio: frame.audio }], downstream: [] };
+      if (frame.type === "session.close") {
+        closed = true;
+        pending.clear();
+        seen.clear();
+        output = undefined;
+        return { upstream: [{ type: "session.close" }], downstream: [] };
       }
-      if (frame.type === "conversation.item.create") {
-        const item = object(frame.item);
-        if (item?.type === "function_call_output") {
-          if (!str(item.call_id) || !pending.has(item.call_id) || !str(item.output))
-            return reject("Unknown or invalid delegation output");
-          pending.delete(item.call_id);
-          return {
-            upstream: chunks(item.output).map(text => ({
-              type: "delegation.context.append",
-              delegation_item_id: item.call_id,
-              channel: "speakable",
-              content: [{ type: "input_text", text }],
-            })),
-            downstream: [],
-          };
-        }
-        if (
-          item?.type === "message" &&
-          item.role === "user" &&
-          Array.isArray(item.content) &&
-          item.content.length &&
-          item.content.every(p => object(p)?.type === "input_text" && str(object(p)?.text))
-        ) {
-          const text = item.content.map(p => object(p)?.text as string).join("");
-          return {
-            upstream: chunks(text).map(text => ({
-              type: "session.context.append",
-              content: [{ type: "input_text", text }],
-            })),
-            downstream: [],
-          };
-        }
-        return reject("Only user input_text and pending delegate_task outputs are supported");
+      if (frame.type === "speech.append") {
+        if (!str(frame.text)) return reject("Invalid speech text");
+        return {
+          upstream: chunks(frame.text).map(text => ({
+            type: "session.context.append",
+            channel: "speakable",
+            content: [{ type: "input_text", text }],
+          })),
+          downstream: [],
+        };
       }
-      return reject(`Unsupported Realtime event: ${String(frame.type)}`);
+      if (frame.type === "delegation.progress" || frame.type === "delegation.complete") {
+        if (!str(frame.call_id) || !pending.has(frame.call_id) || !str(frame.text))
+          return reject("Unknown or invalid delegation output");
+        if (frame.type === "delegation.complete") pending.delete(frame.call_id);
+        return {
+          upstream: chunks(frame.text).map(text => ({
+            type: "delegation.context.append",
+            delegation_item_id: frame.call_id,
+            channel: frame.type === "delegation.progress" ? "commentary" : "speakable",
+            content: [{ type: "input_text", text }],
+          })),
+          downstream: [],
+        };
+      }
+      return translateClient(frame, reject);
     },
   };
+  function translateProvider(frame: Frame): Frame[] {
+    const e = decodeLiveEvent(frame),
+      out: Frame[] = [];
+    switch (e.kind) {
+      case "session": {
+        const type = sessionReported ? "session.updated" : "session.created";
+        sessionReported = true;
+        return [event(type, { session: session() })];
+      }
+      case "transcript":
+        if (e.role === "user") {
+          if (!inputId) {
+            inputId = e.id || id("item");
+            out.push(
+              event("conversation.item.added", {
+                item: {
+                  id: inputId,
+                  type: "message",
+                  role: "user",
+                  status: "in_progress",
+                  content: [{ type: "input_audio" }],
+                },
+              })
+            );
+          }
+          out.push(
+            event("conversation.item.input_audio_transcription.delta", {
+              item_id: inputId,
+              content_index: 0,
+              delta: e.text,
+            })
+          );
+        } else {
+          const o = ensureOutput(out);
+          out.push(event("response.output_audio_transcript.delta", { ...refs(o), delta: e.text }));
+        }
+        return out;
+      case "audio": {
+        const o = ensureOutput(out);
+        o.audio = true;
+        out.push(event("response.output_audio.delta", { ...refs(o), delta: e.audio }));
+        return out;
+      }
+      case "turn_done":
+        if (e.role === "user") {
+          const itemId = inputId ?? e.id ?? id("item");
+          if (!inputId)
+            out.push(
+              event("conversation.item.added", {
+                item: {
+                  id: itemId,
+                  type: "message",
+                  role: "user",
+                  status: "in_progress",
+                  content: [{ type: "input_audio" }],
+                },
+              })
+            );
+          inputId = undefined;
+          return [
+            ...out,
+            event("conversation.item.input_audio_transcription.completed", {
+              item_id: itemId,
+              content_index: 0,
+              transcript: e.text,
+            }),
+            event("conversation.item.done", {
+              item: {
+                id: itemId,
+                type: "message",
+                role: "user",
+                status: "completed",
+                content: [{ type: "input_audio", transcript: e.text }],
+              },
+            }),
+          ];
+        }
+        finish(out, e.text);
+        return out;
+      case "delegation": {
+        if (seen.has(e.id)) return [];
+        seen.add(e.id);
+        pending.add(e.id);
+        return functionCallEvents("delegate_task", e.id, { task: e.text }, id, event);
+      }
+      case "error":
+        return [event("error", { error: e.error })];
+      case "invalid":
+        return [error(`Invalid Live event: ${e.message}`)];
+      case "closed":
+        closed = true;
+        pending.clear();
+        seen.clear();
+        output = undefined;
+        return [event("session.closed", { session: session() })];
+      case "reflection":
+        return [];
+      case "unknown":
+        return [error(`Unsupported Live event: ${String(frame.type)}`)];
+    }
+  }
+  function translateClient(
+    frame: Frame,
+    reject: (message: string) => { upstream: Frame[]; downstream: Frame[] }
+  ): { upstream: Frame[]; downstream: Frame[] } {
+    if (frame.type === "input_audio_buffer.append") {
+      if (
+        !str(frame.audio) ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(frame.audio)
+      )
+        return reject("Invalid base64 audio");
+      return { upstream: [{ type: "input_audio.append", audio: frame.audio }], downstream: [] };
+    }
+    if (frame.type === "conversation.item.create") {
+      const item = object(frame.item);
+      if (item?.type === "function_call_output") {
+        if (!str(item.call_id) || !pending.has(item.call_id) || !str(item.output))
+          return reject("Unknown or invalid delegation output");
+        pending.delete(item.call_id);
+        return {
+          upstream: chunks(item.output).map(text => ({
+            type: "delegation.context.append",
+            delegation_item_id: item.call_id,
+            channel: "speakable",
+            content: [{ type: "input_text", text }],
+          })),
+          downstream: [],
+        };
+      }
+      if (
+        item?.type === "message" &&
+        item.role === "user" &&
+        Array.isArray(item.content) &&
+        item.content.length &&
+        item.content.every(p => object(p)?.type === "input_text" && str(object(p)?.text))
+      ) {
+        const text = item.content.map(p => object(p)?.text as string).join("");
+        return {
+          upstream: chunks(text).map(text => ({
+            type: "session.context.append",
+            content: [{ type: "input_text", text }],
+          })),
+          downstream: [],
+        };
+      }
+      return reject("Only user input_text and pending delegate_task outputs are supported");
+    }
+    return reject(`Unsupported Realtime event: ${String(frame.type)}`);
+  }
 }

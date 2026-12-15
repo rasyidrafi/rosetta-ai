@@ -52,6 +52,11 @@ const actions = new Set([
   "stop",
   "hangup",
   "inspect",
+  "confirm",
+  "confirm.cancel",
+  "task.activate",
+  "task.dismiss",
+  "task.finish",
 ]);
 
 export function createSkydiveTranslator() {
@@ -63,6 +68,8 @@ export function createSkydiveTranslator() {
   const seen = new Set<string>();
   const pending: Pending[] = [];
   const byId = new Map<string, Pending>();
+  const tools: { id: string; output?: unknown; done: boolean }[] = [];
+  const toolIds = new Set<string>();
   const error = (message: string): SkydiveFrame => ({ type: "translator.error", message });
 
   function flush(): SkydiveFrame[] {
@@ -93,6 +100,7 @@ export function createSkydiveTranslator() {
       state = "closed";
       pending.length = 0;
       byId.clear();
+      tools.length = 0;
       return [{ type: "session.closed", reason: frame.reason, message: frame.message, native }];
     }
     if (frame.type === "computer.commands") {
@@ -155,6 +163,13 @@ export function createSkydiveTranslator() {
       }
       return out;
     }
+    if (frame.type === "tool.call") {
+      if (state !== "ready" || !string(frame.call_id)) return [error("Invalid tool call")];
+      if (toolIds.has(frame.call_id)) return [];
+      toolIds.add(frame.call_id);
+      tools.push({ id: frame.call_id, done: false });
+      return [{ ...frame, native: frame }];
+    }
     if (frame.type === "input.accepted")
       return [
         {
@@ -174,7 +189,7 @@ export function createSkydiveTranslator() {
         "computer.inspect.started",
       ].includes(frame.type)
     )
-      return [{ type: frame.type, native }];
+      return [{ ...frame, native }];
     return [{ type: "native.event", native }];
   }
 
@@ -224,8 +239,33 @@ export function createSkydiveTranslator() {
         };
         upstream.push(...flush());
       }
+    } else if (event.type === "tool.result") {
+      const item = tools.find(t => t.id === event.call_id);
+      if (!item || item.done || !("output" in event) || event.output === undefined)
+        downstream.push(error("Invalid or duplicate tool result"));
+      else {
+        item.output = event.output;
+        item.done = true;
+        while (tools.length && tools[0].done) {
+          const completed = tools.shift()!;
+          upstream.push({
+            type: "tool.result.submit",
+            call_id: completed.id,
+            output: completed.output,
+          });
+        }
+      }
     } else if (event.type === "computer.flush") upstream.push(...flush());
-    else if (event.type === "annotations.clear")
+    else if (event.type === "audio.clear") upstream.push({ type: "audio_clear" });
+    else if (event.type === "computer.input.nack") {
+      if (!string(event.reason)) downstream.push(error("Invalid input rejection"));
+      else
+        upstream.push({
+          type: "computer.input.nack",
+          reason: event.reason,
+          ...(event.batch_seq === undefined ? {} : { batch_seq: event.batch_seq }),
+        });
+    } else if (event.type === "annotations.clear")
       upstream.push({ type: "annotations.clear", event_id: id() });
     else if (event.type === "native.send" && obj(event.frame) && string(event.frame.type))
       upstream.push(event.frame);
@@ -242,6 +282,7 @@ export function createSkydiveTranslator() {
  */
 export function createSkydiveRealtimeTranslator() {
   const codec = createSkydiveTranslator();
+  const externalCalls = new Set<string>();
   const start = performance.now();
   let sequence = 0;
   const id = (prefix: string) => prefix + "_" + ++sequence;
@@ -259,6 +300,10 @@ export function createSkydiveRealtimeTranslator() {
           id,
           event
         );
+      if (item.type === "tool.call") {
+        externalCalls.add(item.call_id as string);
+        return [item];
+      }
       if (item.type === "translator.error") return [error(String(item.message))];
       if (item.type === "session.created")
         return [
@@ -294,7 +339,22 @@ export function createSkydiveRealtimeTranslator() {
     });
   }
   function fromClient(frame: SkydiveFrame): SkydiveClientResult {
-    if (frame.type === "computer.flush") return codec.fromClient(frame);
+    if (!obj(frame) || !string(frame.type)) return fail("Invalid client event");
+    if (
+      [
+        "computer.flush",
+        "audio.clear",
+        "computer.input.nack",
+        "annotations.clear",
+        "tool.result",
+      ].includes(frame.type)
+    ) {
+      const result = codec.fromClient(frame);
+      return {
+        upstream: result.upstream,
+        downstream: result.downstream.map(e => error(String(e.message))),
+      };
+    }
     if (frame.type !== "conversation.item.create" || !obj(frame.item))
       return fail("Expected conversation.item.create");
     const item = frame.item;
@@ -316,6 +376,17 @@ export function createSkydiveRealtimeTranslator() {
       string(item.call_id) &&
       string(item.output)
     ) {
+      if (externalCalls.has(item.call_id)) {
+        result = codec.fromClient({
+          type: "tool.result",
+          call_id: item.call_id,
+          output: item.output,
+        });
+        return {
+          upstream: result.upstream,
+          downstream: result.downstream.map(e => error(String(e.message))),
+        };
+      }
       let output: unknown;
       try {
         output = JSON.parse(item.output);

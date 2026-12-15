@@ -18,7 +18,12 @@ class Peer extends EventTarget {
   };
   remote = jest.fn(async () => {});
   createDataChannel = jest.fn(() => this.channel);
-  addTransceiver = jest.fn(() => ({ setCodecPreferences: jest.fn() }));
+  senders: { replaceTrack: jest.Mock }[] = [];
+  addTransceiver = jest.fn(() => {
+    const sender = { replaceTrack: jest.fn(async () => {}) };
+    this.senders.push(sender);
+    return { setCodecPreferences: jest.fn(), sender };
+  });
   createOffer = jest.fn(async () => ({}));
   setLocalDescription = jest.fn(async () => {
     if (Peer.gather) this.iceGatheringState = "gathering";
@@ -110,6 +115,7 @@ test("negotiates the Freefall channel, waits for lease and translates events", a
   });
   expect(event).toHaveBeenCalledWith(expect.objectContaining({ type: "session.created" }));
   Peer.last.channel.onmessage!({ data: JSON.stringify({ type: "session.closed" }) });
+  expect(await call.disconnected).toMatchObject({ type: "session.closed" });
   expect(Peer.last.close).toHaveBeenCalled();
   await call.close();
   expect(request).toHaveBeenCalledTimes(1);
@@ -213,6 +219,7 @@ test("standard WebRTC uses the native GA data channel and a separate control lea
   expect(Socket.last.send).not.toHaveBeenCalled();
   Socket.last.onclose!();
   await call.closed;
+  expect(await call.disconnected).toMatchObject({ type: "socket" });
   expect(Peer.last.close).toHaveBeenCalled();
 });
 
@@ -268,4 +275,69 @@ test.each(["track", "local"])("cleans up a throwing %s callback", async kind => 
   await call.closed;
   expect(Socket.last.close).toHaveBeenCalledTimes(1);
   expect(Peer.last.close).toHaveBeenCalledTimes(1);
+});
+
+test.each(["skydive", "gpt-realtime-2.1", "codex/gpt-live-1.1-codex"])(
+  "%s controls microphone without creating another session or stopping tracks",
+  async model => {
+    const audio = Object.assign(new EventTarget(), { kind: "audio", readyState: "live", stop: jest.fn() }) as unknown as MediaStreamTrack;
+    const replacement = Object.assign(new EventTarget(), { kind: "audio", readyState: "live", stop: jest.fn() }) as unknown as MediaStreamTrack;
+    const pending = connectRealtime({ ...opts, session: { type: "realtime", model }, tracks: model === "skydive" ? { video, audio } : { audio } });
+    await socketReady();
+    Socket.last.open();
+    if (model.includes("live")) Socket.last.onmessage!({ data: '{"type":"session.created"}' });
+    else Peer.last.channel.onmessage!({ data: '{"type":"session.created"}' });
+    const call = await pending;
+    await call.setMuted(true);
+    await call.replaceAudioTrack(replacement);
+    await call.setMuted(false);
+    expect(Peer.last.senders[0].replaceTrack.mock.calls).toEqual([[null], [replacement]]);
+    await call.close();
+    expect(await call.disconnected).toEqual({ type: "hangup" });
+    expect(audio.stop).not.toHaveBeenCalled();
+    expect(replacement.stop).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+  }
+);
+
+test("replacement screen owns the ended listener and reports its disconnect reason", async () => {
+  const screen = Object.assign(new EventTarget(), { kind: "video", readyState: "live", stop: jest.fn() }) as unknown as MediaStreamTrack;
+  const pending = connectRealtime(opts);
+  await socketReady();
+  Socket.last.open();
+  Peer.last.channel.onmessage!({ data: '{"type":"session.created"}' });
+  const call = await pending;
+  await call.replaceVideoTrack(screen);
+  video.dispatchEvent(new Event("ended"));
+  expect(Peer.last.close).not.toHaveBeenCalled();
+  screen.dispatchEvent(new Event("ended"));
+  expect(await call.disconnected).toEqual({ type: "screen-ended" });
+  expect(screen.stop).not.toHaveBeenCalled();
+});
+
+test("adds a microphone to a call initially created without one", async () => {
+  const pending = connectRealtime({ ...opts, session: { type: "realtime", model: "gpt-realtime-2.1" }, tracks: {} });
+  await socketReady();
+  Socket.last.open();
+  Peer.last.channel.onmessage!({ data: '{"type":"session.created"}' });
+  const call = await pending;
+  const audio = { kind: "audio", readyState: "live" } as MediaStreamTrack;
+  await call.replaceAudioTrack(audio);
+  expect(Peer.last.senders[0].replaceTrack).toHaveBeenCalledWith(audio);
+  await call.close();
+});
+
+test("serializes microphone changes and recovers after a replacement fails", async () => {
+  const pending = connectRealtime({ ...opts, session: { type: "realtime", model: "gpt-realtime-2.1" }, tracks: {} });
+  await socketReady();
+  Socket.last.open();
+  Peer.last.channel.onmessage!({ data: '{"type":"session.created"}' });
+  const call = await pending;
+  const audio = { kind: "audio", readyState: "live" } as MediaStreamTrack;
+  Peer.last.senders[0].replaceTrack.mockRejectedValueOnce(new Error("replace failed"));
+  await expect(call.replaceAudioTrack(audio)).rejects.toThrow("replace failed");
+  await Promise.all([call.replaceAudioTrack(audio), call.setMuted(true), call.setMuted(false)]);
+  expect(Peer.last.senders[0].replaceTrack.mock.calls.slice(1)).toEqual([[audio], [null], [audio]]);
+  await call.close();
+  await expect(call.setMuted(true)).rejects.toThrow("Connection cancelled");
 });

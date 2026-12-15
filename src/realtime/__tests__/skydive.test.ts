@@ -155,3 +155,77 @@ test("GA errors preserve the native reason", () => {
     native: frame,
   });
 });
+
+test("preserves command payloads for confirmation, tasks and drawings", () => {
+  const t = createSkydiveTranslator();
+  t.fromProvider({ type: "session.created" });
+  const commands = [
+    { type: "computer.confirm", title: "Continue?" },
+    { type: "computer.confirm.cancel" },
+    { type: "task.activate", task_id: "t" },
+    { type: "computer.task.dismiss", task_id: "t" },
+    { type: "task.finish", task_id: "t" },
+    { type: "computer.ink", tool: "eraser", points: ["1,2", "3,4"], size: 50 },
+    { type: "computer.canvas.list", canvas_id: "c" },
+    { type: "computer.future", data: 1 },
+  ];
+  const calls = t.fromProvider({
+    type: "computer.commands",
+    updates: commands.map((command, i) => ({ op: "ready", id: String(i), command })),
+  });
+  expect(calls.map(c => (c.action as Record<string, unknown>).type)).toEqual([
+    "confirm",
+    "confirm.cancel",
+    "task.activate",
+    "task.dismiss",
+    "task.finish",
+    "drawing",
+    "drawing",
+    "unknown",
+  ]);
+  expect(calls[5].action).toMatchObject({
+    native_type: "computer.ink",
+    tool: "eraser",
+    points: ["1,2", "3,4"],
+    size: 50,
+  });
+  expect(
+    t.fromProvider({ type: "computer.safety.finished", check_id: "c", outcome: "blocked" })[0]
+  ).toMatchObject({ check_id: "c", outcome: "blocked" });
+});
+
+test("external tool results retain call order and accept arbitrary output without executing it", () => {
+  const t = createSkydiveRealtimeTranslator();
+  t.fromProvider({ type: "session.created" });
+  const a = { type: "tool.call", call_id: "a", name: "lookup", arguments: { q: "x" } };
+  expect(t.fromProvider(a)).toEqual([{ ...a, native: a }]);
+  expect(t.fromProvider(a)).toEqual([]);
+  t.fromProvider({ type: "tool.call", call_id: "b", name: "other" });
+  const reply = (call_id: string, output: string) =>
+    t.fromClient({
+      type: "conversation.item.create",
+      item: { type: "function_call_output", call_id, output },
+    });
+  expect(reply("b", "second").upstream).toEqual([]);
+  expect(reply("a", "first").upstream).toEqual([
+    { type: "tool.result.submit", call_id: "a", output: "first" },
+    { type: "tool.result.submit", call_id: "b", output: "second" },
+  ]);
+  expect(reply("b", "again").downstream[0].type).toBe("error");
+});
+
+test("exposes audio clear, input rejection, and typed input acknowledgement without claiming completion", () => {
+  const t = createSkydiveTranslator();
+  t.fromProvider({ type: "session.created" });
+  expect(t.fromClient({ type: "audio.clear" }).upstream).toEqual([{ type: "audio_clear" }]);
+  expect(
+    t.fromClient({ type: "computer.input.nack", batch_seq: 3, reason: "stale" }).upstream
+  ).toEqual([{ type: "computer.input.nack", batch_seq: 3, reason: "stale" }]);
+  expect(t.fromClient({ type: "computer.input.nack" }).downstream).toHaveLength(1);
+  expect(t.fromProvider({ type: "input.accepted", submission_id: "s" }).map(e => e.type)).toEqual([
+    "input.accepted",
+  ]);
+  expect(
+    t.fromClient({ type: "tool.result", call_id: "missing", output: {} }).downstream
+  ).toHaveLength(1);
+});
