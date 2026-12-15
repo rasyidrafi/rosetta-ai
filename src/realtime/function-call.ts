@@ -19,6 +19,7 @@ export function functionCallEvents(
     arguments: args,
     status: "completed",
   };
+  const initial = { ...item, arguments: "", status: "in_progress" };
   return [
     event("response.created", {
       response: {
@@ -31,8 +32,9 @@ export function functionCallEvents(
     event("response.output_item.added", {
       response_id: responseId,
       output_index: 0,
-      item: { ...item, arguments: "", status: "in_progress" },
+      item: initial,
     }),
+    event("conversation.item.added", { item: initial }),
     event("response.function_call_arguments.delta", {
       response_id: responseId,
       item_id: itemId,
@@ -48,6 +50,7 @@ export function functionCallEvents(
       name,
       arguments: args,
     }),
+    event("conversation.item.done", { item }),
     event("response.output_item.done", { response_id: responseId, output_index: 0, item }),
     event("response.done", {
       response: {

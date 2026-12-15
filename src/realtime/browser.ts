@@ -79,7 +79,6 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
       ? createSkydiveRealtimeTranslator()
       : createSkydiveTranslator()
     : undefined;
-  const emit = (event: SkydiveFrame) => options.onEvent(event);
   const close = (): Promise<void> => {
     if (closing) return release().then(() => closing);
     closing = Promise.resolve();
@@ -137,9 +136,52 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
       throw new Error("Realtime data channel is not open");
     frames.forEach(frame => dc!.send(JSON.stringify(frame)));
   };
+  const dispatch = (callback: () => unknown) => {
+    try {
+      const result = callback();
+      if (result instanceof Promise) void result.catch(() => close());
+    } catch (error) {
+      void close();
+      throw error;
+    }
+  };
+  const receive = (data: unknown) => {
+    if (abort.signal.aborted) return;
+    let events: SkydiveFrame[];
+    try {
+      const frame: unknown = typeof data === "string" ? JSON.parse(data) : null;
+      if (!frame || typeof frame !== "object" || Array.isArray(frame))
+        throw new Error("Invalid event");
+      events = translator
+        ? translator.fromProvider(frame as SkydiveFrame)
+        : [frame as SkydiveFrame];
+    } catch {
+      void close();
+      dispatch(() =>
+        options.onEvent({ type: "transport.error", message: "Invalid realtime message" })
+      );
+      return;
+    }
+    for (const item of events) {
+      if (abort.signal.aborted) break;
+      if (item.type === "session.created") {
+        sessionReady = true;
+        ready.dispatchEvent(new Event("ready"));
+      }
+      if (item.type === "session.closed") void close();
+      dispatch(() => options.onEvent(item));
+      try {
+        if (translator && item.type === "computer.cancelled")
+          sendFrames(translator.fromClient({ type: "computer.flush" }).upstream);
+      } catch (error) {
+        void close();
+        throw error;
+      }
+    }
+  };
   try {
     check();
-    pc.ontrack = event => options.onTrack?.(event);
+    pc.ontrack = event => dispatch(() => options.onTrack?.(event));
     pc.onconnectionstatechange = () => {
       if (["failed", "closed", "disconnected"].includes(pc.connectionState)) void close();
     };
@@ -169,28 +211,7 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
       dc.onerror = () => {
         void close();
       };
-      dc.onmessage = event => {
-        try {
-          const frame: unknown = JSON.parse(event.data as string);
-          if (!frame || typeof frame !== "object" || Array.isArray(frame))
-            throw new Error("Invalid data channel message");
-          for (const item of translator
-            ? translator.fromProvider(frame as SkydiveFrame)
-            : [frame as SkydiveFrame]) {
-            emit(item);
-            if (item.type === "session.created") {
-              sessionReady = true;
-              ready.dispatchEvent(new Event("ready"));
-            }
-            if (item.type === "session.closed") void close();
-            if (translator && item.type === "computer.cancelled")
-              sendFrames(translator.fromClient({ type: "computer.flush" }).upstream);
-          }
-        } catch {
-          emit({ type: "transport.error", message: "Invalid data channel message" });
-          void close();
-        }
-      };
+      dc.onmessage = event => receive(event.data);
     }
     await pc.setLocalDescription(await pc.createOffer());
     check();
@@ -241,21 +262,13 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
     ws.onerror = () => {
       void close();
     };
-    if (!dc)
-      ws.onmessage = event => {
-        try {
-          emit(JSON.parse(event.data as string) as SkydiveFrame);
-        } catch {
-          emit({ type: "transport.error", message: "Invalid WebSocket message" });
-          void close();
-        }
-      };
+    if (!dc) ws.onmessage = event => receive(event.data);
     await wait(ws, "open", ["error", "close"], () => ws?.readyState === WebSocket.OPEN);
     released = true;
     check();
     await pc.setRemoteDescription({ type: "answer", sdp: answer });
     check();
-    if (dc) await wait(ready, "ready", [], () => sessionReady);
+    await wait(ready, "ready", [], () => sessionReady);
     check();
     clearTimeout(timeout);
     return {
@@ -266,7 +279,7 @@ export async function connectRealtime(options: RealtimeBrowserOptions) {
         if (translator) {
           const result = translator.fromClient(event);
           sendFrames(result.upstream);
-          result.downstream.forEach(emit);
+          result.downstream.forEach(item => dispatch(() => options.onEvent(item)));
         } else if (standard) sendFrames([event]);
         else {
           if (ws?.readyState !== WebSocket.OPEN) throw new Error("Realtime WebSocket is not open");

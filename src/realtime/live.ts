@@ -8,6 +8,7 @@ export type CanonicalLiveEvent =
   | { kind: "audio"; audio: string }
   | { kind: "delegation"; id: string; text: string }
   | { kind: "error"; error: Frame }
+  | { kind: "closed" }
   | { kind: "reflection"; frame: Frame }
   | { kind: "unknown"; frame: Frame }
   | { kind: "invalid"; message: string };
@@ -56,10 +57,11 @@ export function decodeLiveEvent(frame: Frame): CanonicalLiveEvent {
     case "turn.created":
     case "turn.delta":
     case "session.usage.updated":
-    case "session.closed":
     case "session.context.appended":
     case "delegation.context.appended":
       return { kind: "reflection", frame };
+    case "session.closed":
+      return { kind: "closed" };
     case "output_audio.delta":
       return str(frame.audio)
         ? { kind: "audio", audio: frame.audio }
@@ -126,6 +128,7 @@ export function createLiveTranslator(options: {
 }) {
   let seq = 0,
     started = false,
+    closed = false,
     sessionReported = false,
     inputId: string | undefined;
   let output: { responseId: string; itemId: string; audio: boolean } | undefined;
@@ -167,18 +170,20 @@ export function createLiveTranslator(options: {
           },
         })
       );
+      const item = {
+        id: output.itemId,
+        type: "message",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      };
       out.push(
         event("response.output_item.added", {
           response_id: output.responseId,
           output_index: 0,
-          item: {
-            id: output.itemId,
-            type: "message",
-            role: "assistant",
-            status: "in_progress",
-            content: [],
-          },
-        })
+          item,
+        }),
+        event("conversation.item.added", { item })
       );
       out.push(
         event("response.content_part.added", {
@@ -213,6 +218,7 @@ export function createLiveTranslator(options: {
     };
     out.push(
       event("response.content_part.done", { ...r, part }),
+      event("conversation.item.done", { item }),
       event("response.output_item.done", { response_id: o.responseId, output_index: 0, item }),
       event("response.done", {
         response: {
@@ -227,7 +233,7 @@ export function createLiveTranslator(options: {
   };
   return {
     start(): Frame[] {
-      if (started) return [];
+      if (started || closed || sessionReported) return [];
       started = true;
       return [
         {
@@ -240,6 +246,7 @@ export function createLiveTranslator(options: {
       ];
     },
     fromProvider(frame: Frame): Frame[] {
+      if (closed) return [];
       const e = decodeLiveEvent(frame),
         out: Frame[] = [];
       switch (e.kind) {
@@ -330,6 +337,12 @@ export function createLiveTranslator(options: {
           return [event("error", { error: e.error })];
         case "invalid":
           return [error(`Invalid Live event: ${e.message}`)];
+        case "closed":
+          closed = true;
+          pending.clear();
+          seen.clear();
+          output = undefined;
+          return [event("session.closed", { session: session() })];
         case "reflection":
           return [];
         case "unknown":
@@ -338,6 +351,7 @@ export function createLiveTranslator(options: {
     },
     fromClient(frame: Frame): { upstream: Frame[]; downstream: Frame[] } {
       const reject = (message: string) => ({ upstream: [], downstream: [error(message, frame)] });
+      if (closed) return reject("Live session has closed");
       if (frame.type === "input_audio_buffer.append") {
         if (
           !str(frame.audio) ||

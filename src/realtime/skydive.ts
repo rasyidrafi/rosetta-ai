@@ -282,6 +282,14 @@ export function createSkydiveRealtimeTranslator() {
             },
           }),
         ];
+      if (item.type === "error") {
+        const detail = obj(frame.error) ? frame.error : {};
+        const message =
+          [detail.message, frame.message, frame.error].find(string) ?? "Skydive request failed";
+        return [
+          event("error", { error: { type: "server_error", ...detail, message }, native: frame }),
+        ];
+      }
       return [item];
     });
   }

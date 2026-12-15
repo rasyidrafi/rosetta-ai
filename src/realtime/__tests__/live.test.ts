@@ -136,3 +136,36 @@ test("WebRTC reflections never synthesize a turn, replay audio or raise errors",
       .downstream[0].type
   ).toBe("error");
 });
+test("assistant and function conversation items correlate, terminal events are visible", () => {
+  const t = make();
+  const assistant = t.fromProvider({
+    type: "turn.done",
+    turn: { role: "assistant", transcript: "ok" },
+  });
+  const tool = t.fromProvider({
+    type: "delegation.created",
+    item: {
+      id: "task",
+      type: "delegation",
+      target: "client",
+      content: [{ type: "input_text", text: "test" }],
+    },
+  });
+  for (const events of [assistant, tool]) {
+    const item = events.find(e => e.type === "conversation.item.added")?.item as { id: string };
+    expect(item.id).toBeTruthy();
+    expect(events.find(e => e.type === "conversation.item.done")?.item).toMatchObject({
+      id: item.id,
+      status: "completed",
+    });
+  }
+  expect(t.fromProvider({ type: "session.closed" })[0].type).toBe("session.closed");
+});
+test("closure is terminal in both directions", () => {
+  const t = make();
+  expect(t.fromProvider({ type: "session.closed" })).toHaveLength(1);
+  expect(t.fromProvider({ type: "session.closed" })).toEqual([]);
+  expect(t.fromProvider({ type: "output_audio.delta", audio: "AAE=" })).toEqual([]);
+  expect(t.start()).toEqual([]);
+  expect(t.fromClient({ type: "input_audio_buffer.append", audio: "AAE=" }).upstream).toEqual([]);
+});

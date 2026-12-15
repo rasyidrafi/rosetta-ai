@@ -42,6 +42,11 @@ const call = await connectRealtime({
 void call.closed.then(() => microphoneTrack.stop())
 ```
 
+The helper delivers `session.created` to `onEvent` before its promise resolves.
+Send the first command after awaiting `connectRealtime`. A callback can run
+before the returned handle exists. The `closed` promise also settles on remote
+termination. On Skydive, ending screen capture closes the call.
+
 The transport-free exports in `@zenmux/rosetta-ai/realtime` keep state per call.
 
 - `createLiveTranslator({model, sessionId, instructions})` converts Codex V3

@@ -147,3 +147,11 @@ test("GA computer_action calls map to ordered Skydive results and text input", (
     }).upstream[0]
   ).toMatchObject({ type: "input.text.append", text: "hello" });
 });
+test("GA errors preserve the native reason", () => {
+  const frame = { type: "error", error: { message: "declined" } };
+  expect(createSkydiveRealtimeTranslator().fromProvider(frame)[0]).toMatchObject({
+    type: "error",
+    error: { message: "declined" },
+    native: frame,
+  });
+});

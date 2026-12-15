@@ -134,10 +134,17 @@ test("live uses openai sideband and sends standard events", async () => {
   await socketReady();
   expect(Socket.last.url).toContain("call_id=call-1&format=openai");
   Socket.last.open();
+  let connected = false;
+  void pending.then(() => {
+    connected = true;
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(connected).toBe(false);
+  Socket.last.onmessage!({ data: JSON.stringify({ type: "session.created" }) });
   const call = await pending;
   call.send({ type: "response.create" });
   expect(Socket.last.send).toHaveBeenCalledWith('{"type":"response.create"}');
-  Socket.last.onclose!();
+  Socket.last.onmessage!({ data: JSON.stringify({ type: "session.closed" }) });
   await call.closed;
   expect(Peer.last.close).toHaveBeenCalled();
 });
@@ -227,4 +234,38 @@ test("Skydive GA mode closes the lease when the user stops sharing", async () =>
   await call.closed;
   expect(Peer.last.close).toHaveBeenCalledTimes(1);
   expect(Socket.last.close).toHaveBeenCalledTimes(1);
+});
+test("a throwing application handler closes transports without fabricating a protocol error", async () => {
+  const onEvent = jest.fn(() => {
+    throw new Error("app error");
+  });
+  const pending = connectRealtime({ ...opts, onEvent });
+  await socketReady();
+  Socket.last.open();
+  expect(() =>
+    Peer.last.channel.onmessage!({ data: JSON.stringify({ type: "session.created" }) })
+  ).toThrow("app error");
+  await expect(pending).rejects.toThrow();
+  expect(onEvent).toHaveBeenCalledTimes(1);
+  expect(Peer.last.close).toHaveBeenCalled();
+});
+test.each(["track", "local"])("cleans up a throwing %s callback", async kind => {
+  const pending = connectRealtime({
+    ...opts,
+    onEvent: e => {
+      if (e.type === "translator.error") throw new Error("local");
+    },
+    onTrack: () => {
+      throw new Error("track");
+    },
+  });
+  await socketReady();
+  Socket.last.open();
+  Peer.last.channel.onmessage!({ data: JSON.stringify({ type: "session.created" }) });
+  const call = await pending;
+  if (kind === "track") expect(() => (Peer.last.ontrack as () => void)()).toThrow("track");
+  else expect(() => call.send({ type: "invalid" })).toThrow("local");
+  await call.closed;
+  expect(Socket.last.close).toHaveBeenCalledTimes(1);
+  expect(Peer.last.close).toHaveBeenCalledTimes(1);
 });
