@@ -29,6 +29,25 @@ function prepare(
 }
 
 describe("Rawroute request preparation", () => {
+  it("isolates native retries and preserves the original stream usage preference", () => {
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        model: "client",
+        messages,
+        stream: true,
+        stream_options: { include_usage: false },
+      })
+    );
+    const options = { upstreamModel: "provider", upstreamProtocol: C } as const;
+    const first = prepareProviderRequest(body, options, C);
+    expect(first.includeChatStreamUsage).toBe(false);
+    expect(first.payload.stream_options).toEqual({ include_usage: true });
+    (first.payload.messages as typeof messages)[0].content = "changed";
+    const second = prepareProviderRequest(body, options, C);
+    expect(second.payload.messages).toEqual(messages);
+    expect(second.body).toEqual(first.body);
+  });
+
   for (const client of protocols) {
     it(client + " filters only Codex wire fields after defaults and overrides", () => {
       const meta = {

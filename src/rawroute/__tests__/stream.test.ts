@@ -46,6 +46,43 @@ test("stream observers decode split UTF-8 and flush the final unterminated event
   expect(seen).toEqual(["é", "end"]);
 });
 
+test("fragmented long events emit at the same byte as a full pending-buffer scan", () => {
+  const payload = "event: update\r\n" + "data: é\r\n".repeat(40) + "data: end";
+  const input = ["\n\n", "\r\n\r\n", "\r\r", "\n\r", "\r\n\n", "\r\r\n", "\n\r\n", ""]
+    .map(separator => payload + separator)
+    .join("");
+  const expected: unknown[] = [];
+  const actual: unknown[] = [];
+  let offset = 0;
+  let pending = "";
+  const utf8 = new TextDecoder();
+  const decoder = createSseDecoder(event => actual.push({ offset, event }));
+  for (const byte of encoder.encode(input)) {
+    const chunk = Uint8Array.of(byte);
+    offset++;
+    pending = drainSseFrames(pending + utf8.decode(chunk, { stream: true }), event =>
+      expected.push({ offset, event })
+    );
+    decoder.write(chunk);
+  }
+  offset++;
+  drainSseFrames(pending + utf8.decode() + "\n\n", event => expected.push({ offset, event }));
+  decoder.finish();
+  expect(actual).toEqual(expected);
+});
+
+test("pending limit drops incomplete fragments but not a completed oversized event", () => {
+  const seen: string[] = [];
+  const decoder = createSseDecoder(event => seen.push(event.data), 300);
+  const prefix = "data: " + "x".repeat(294);
+  decoder.write(encoder.encode(prefix));
+  decoder.write(encoder.encode("y"));
+  decoder.write(encoder.encode(prefix));
+  decoder.write(encoder.encode("z\n\n"));
+  decoder.finish();
+  expect(seen).toEqual(["x".repeat(294) + "z"]);
+});
+
 test.each(["\n\n", "\r\n\r\n", "\r\r", "\n\r\n"])(
   "single-line data preserves empty values and strips at most one space with %j",
   separator => {
@@ -119,6 +156,21 @@ test("filters usage-only chat frames", async () => {
   ).text();
   expect(output).not.toContain("total_tokens");
   expect(output).toContain("[DONE]");
+});
+
+test("usage filter preserves fragmented comments, mixed endings and unterminated EOF", async () => {
+  const comment = ": " + "é".repeat(300) + "\r\n\r";
+  const usage = frame({ choices: [], usage: { detail: "x".repeat(300) } });
+  const end = "data: [DONE]";
+  const input = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const byte of encoder.encode(comment + usage + end))
+        controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  });
+  const output = filterUnrequestedChatUsage(input, new AbortController());
+  expect(await new Response(output).text()).toBe(comment + end);
 });
 
 test("Responses stream errors have the SDK shape and the next sequence number", async () => {

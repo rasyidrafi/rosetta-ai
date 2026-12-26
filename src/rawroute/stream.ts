@@ -89,17 +89,41 @@ export function createSseDecoder(
   consume: (event: ParsedSseEvent) => void,
   pendingLimit = Infinity
 ) {
+  return createFrameDecoder(
+    (buffer, final) => drainSseFrames(final ? buffer + "\n\n" : buffer, consume),
+    pendingLimit
+  );
+}
+
+function createFrameDecoder(
+  drain: (buffer: string, final: boolean) => string,
+  pendingLimit = Infinity
+) {
   const decoder = new TextDecoder();
   let buffer = "";
+  let tail = "";
   return {
     write(chunk: Uint8Array) {
-      buffer = drainSseFrames(buffer + decoder.decode(chunk, { stream: true }), consume);
-      if (buffer.length > pendingLimit) buffer = "";
+      const text = decoder.decode(chunk, { stream: true });
+      if (!text) return;
+      // Every pair of line endings contains LF-LF, LF-CR or CR-CR. Keep two
+      // characters for a pending second CR that needs lookahead. Only inspect
+      // the new fragment so we don't flatten and rescan a growing string.
+      const probe = tail && tail + text;
+      if (probe && !/\n[\r\n]|\r\r/.test(probe)) {
+        buffer += text;
+        tail = probe.slice(-2);
+      } else {
+        buffer = drain(buffer + text, false);
+        // For short frames a direct parse is cheaper than a second regex.
+        tail = buffer.length >= 256 ? buffer.slice(-2) : "";
+      }
+      if (buffer.length > pendingLimit) buffer = tail = "";
     },
     finish() {
       buffer += decoder.decode();
-      if (buffer && buffer.length <= pendingLimit) drainSseFrames(buffer + "\n\n", consume);
-      buffer = "";
+      if (buffer && buffer.length <= pendingLimit) drain(buffer, true);
+      buffer = tail = "";
     },
   };
 }
@@ -195,11 +219,9 @@ export function convertStreamBody(
   chatChoiceCount?: number
 ) {
   const reader = source.getReader();
-  const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const queue: Uint8Array[] = [];
   const completion = new StreamCompletion(chatChoiceCount);
-  let buffer = "";
   let ended = false;
   let sequence = 0;
   const enqueue = (value: Payload) => {
@@ -225,13 +247,11 @@ export function convertStreamBody(
       const next = await reader.read();
       if (next.done) {
         ended = true;
-        buffer += decoder.decode();
-        if (buffer) buffer = drainSseFrames(`${buffer}\n\n`, consumeEvent);
+        decoder.finish();
         finalize();
         break;
       }
-      buffer += decoder.decode(next.value, { stream: true });
-      buffer = drainSseFrames(buffer, consumeEvent);
+      decoder.write(next.value);
     }
   };
   const consumeEvent = (event: ParsedSseEvent) => {
@@ -262,6 +282,7 @@ export function convertStreamBody(
     if (!convert) throw new Error("The converter does not support streaming responses.");
     eventObjects(convert.call(converter, parsed)).forEach(enqueue);
   };
+  const decoder = createSseDecoder(consumeEvent);
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -302,22 +323,22 @@ export function filterUnrequestedChatUsage(
   abort: AbortController
 ) {
   const reader = source.getReader();
-  const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const queue: Uint8Array[] = [];
-  let buffer = "";
   let ended = false;
-  const drain = () => {
-    while (true) {
+  const decoder = createFrameDecoder((buffer, final) => {
+    if (final) {
+      if (!chatUsageOnly(takeSseEvent(buffer + "\n\n").event)) queue.push(encoder.encode(buffer));
+      return "";
+    }
+    while (buffer) {
       const next = takeSseEvent(buffer);
-      if (!next.consumed) {
-        buffer = next.rest;
-        return;
-      }
+      if (!next.consumed) break;
       buffer = next.rest;
       if (next.frame && !chatUsageOnly(next.event)) queue.push(encoder.encode(next.frame));
     }
-  };
+    return buffer;
+  });
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -325,16 +346,10 @@ export function filterUnrequestedChatUsage(
           const next = await reader.read();
           if (next.done) {
             ended = true;
-            buffer += decoder.decode();
-            if (buffer) {
-              const final = takeSseEvent(`${buffer}\n\n`);
-              if (!chatUsageOnly(final.event)) queue.push(encoder.encode(buffer));
-              buffer = "";
-            }
+            decoder.finish();
             break;
           }
-          buffer += decoder.decode(next.value, { stream: true });
-          drain();
+          decoder.write(next.value);
         }
         const value = queue.shift();
         if (value) controller.enqueue(value);

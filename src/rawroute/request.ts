@@ -343,7 +343,10 @@ export function prepareProviderRequest(
     if (client === "openai-chat") normalizedClientPayload.reasoning_effort = customEffort;
   }
   let converted: Record<string, unknown>;
-  if (!converter) converted = structuredClone(normalizedClientPayload);
+  // Decoding already gave this attempt its own payload. Defaults need a
+  // separate client snapshot to distinguish absent fields from explicit nulls.
+  if (!converter)
+    converted = defaults ? structuredClone(normalizedClientPayload) : normalizedClientPayload;
   else {
     try {
       const result = objectValue(converter.convertRequest(normalizedClientPayload));
@@ -367,10 +370,14 @@ export function prepareProviderRequest(
   const defaultReasoning = resolved.requestDefaults?.reasoning;
   const useDefaultReasoning =
     !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted);
-  converted = mergeComboCustomPayload(
-    converted,
-    upstream === "openai-chat" ? resolved.customPayload : custom
-  );
+  // Keep converter-owned state isolated, but avoid cloning a private native
+  // request for absent combo and reasoning overrides.
+  if (converter || custom) {
+    converted = mergeComboCustomPayload(
+      converted,
+      upstream === "openai-chat" ? resolved.customPayload : custom
+    );
+  }
   if (upstream === "anthropic-messages" && custom) {
     // Cross-protocol converters already consumed the OpenAI effort. On a native
     // Messages request, translate that combo alias using the usual adaptive policy.
@@ -390,8 +397,10 @@ export function prepareProviderRequest(
     delete converted.reasoning_effort;
   }
   if (forcedModelEffort) converted = applyReasoningOverride(converted, forcedModelEffort, upstream);
-  converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream);
-  converted = applyServiceTierOverride(converted, resolved.serviceTierOverride, upstream);
+  if (resolved.reasoningEffort)
+    converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream);
+  if (resolved.serviceTierOverride)
+    converted = applyServiceTierOverride(converted, resolved.serviceTierOverride, upstream);
   converted.model = resolved.upstreamModel;
 
   if (customKey) setLimit(converted, upstream, custom!, customKey);
