@@ -46,6 +46,21 @@ test("stream observers decode split UTF-8 and flush the final unterminated event
   expect(seen).toEqual(["é", "end"]);
 });
 
+test.each(["\n\n", "\r\n\r\n", "\r\r", "\n\r\n"])(
+  "single-line data preserves empty values and strips at most one space with %j",
+  separator => {
+    for (const value of ["", " ", "  text ", "\ttext", "é\u2028text"]) {
+      const frame = `data:${value}${separator}`;
+      expect(takeSseEvent(frame + "tail")).toEqual({
+        consumed: true,
+        event: { event: "", data: value.replace(/^ /, "") },
+        frame,
+        rest: "tail",
+      });
+    }
+  }
+);
+
 test("frames split across CRLF boundaries and preserve original frames", () => {
   expect(takeSseEvent("data: x\r\n\r").consumed).toBe(false);
   const seen: unknown[] = [];

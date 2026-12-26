@@ -16,10 +16,10 @@ function encodeSse(value: Record<string, unknown>, client: Protocol) {
 
 export type ParsedSseEvent = { event: string; data: string };
 
-function findSseSeparator(buffer: string) {
+function findSseSeparator(buffer: string, firstBreak: number) {
   let previousStart = -1;
   let previousEnd = -1;
-  for (let index = 0; index < buffer.length; ) {
+  for (let index = firstBreak; index < buffer.length; ) {
     const character = buffer[index];
     let end: number;
     if (character === "\r") {
@@ -47,11 +47,18 @@ export function takeSseEvent(buffer: string): {
   frame?: string;
   rest: string;
 } {
-  const separator = findSseSeparator(buffer);
+  const firstBreak = buffer.search(/[\r\n]/);
+  if (firstBreak < 0) return { consumed: false, rest: buffer };
+  const separator = findSseSeparator(buffer, firstBreak);
   if (!separator) return { consumed: false, rest: buffer };
   const raw = buffer.slice(0, separator.start);
   const rest = buffer.slice(separator.end);
   const frame = buffer.slice(0, separator.end);
+  // Most Chat frames are one data line. Avoid splitting and rejoining the payload.
+  if (firstBreak === separator.start && raw.startsWith("data:")) {
+    const data = raw.slice(raw[5] === " " ? 6 : 5);
+    return { consumed: true, event: { event: "", data }, frame, rest };
+  }
   let event = "";
   const data: string[] = [];
   for (const line of raw.split(/\r\n|\r|\n/)) {
