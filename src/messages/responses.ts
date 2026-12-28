@@ -8,7 +8,7 @@ interface StreamState {
   id: string;
   model: string;
   currentBlockIndex: number;
-  currentBlockType: string | null;
+  blockByOutput: Map<number, number>;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -269,7 +269,6 @@ export class MessagesToResponsesConverter {
 
         if (item.type === "reasoning") {
           state.currentBlockIndex++;
-          state.currentBlockType = "thinking";
           events.push({
             type: "content_block_start",
             index: state.currentBlockIndex,
@@ -277,7 +276,6 @@ export class MessagesToResponsesConverter {
           });
         } else if (item.type === "function_call") {
           state.currentBlockIndex++;
-          state.currentBlockType = "tool_use";
           const fc = item as OpenAI.Responses.ResponseFunctionToolCall;
           events.push({
             type: "content_block_start",
@@ -292,12 +290,14 @@ export class MessagesToResponsesConverter {
           });
         } else if (item.type === "message") {
           state.currentBlockIndex++;
-          state.currentBlockType = "text";
           events.push({
             type: "content_block_start",
             index: state.currentBlockIndex,
             content_block: { type: "text", text: "", citations: null },
           });
+        }
+        if (item.type === "reasoning" || item.type === "function_call" || item.type === "message") {
+          state.blockByOutput.set(addedEvent.output_index, state.currentBlockIndex);
         }
         break;
       }
@@ -306,7 +306,7 @@ export class MessagesToResponsesConverter {
         const reasoningEvent = event as any;
         events.push({
           type: "content_block_delta",
-          index: state.currentBlockType === "thinking" ? state.currentBlockIndex : 0,
+          index: state.blockByOutput.get(reasoningEvent.output_index) ?? state.currentBlockIndex,
           delta: { type: "thinking_delta", thinking: reasoningEvent.delta } as any,
         });
         break;
@@ -316,7 +316,7 @@ export class MessagesToResponsesConverter {
         const textEvent = event as OpenAI.Responses.ResponseTextDeltaEvent;
         events.push({
           type: "content_block_delta",
-          index: state.currentBlockIndex,
+          index: state.blockByOutput.get(textEvent.output_index) ?? state.currentBlockIndex,
           delta: { type: "text_delta", text: textEvent.delta },
         });
         break;
@@ -326,7 +326,7 @@ export class MessagesToResponsesConverter {
         const fcEvent = event as OpenAI.Responses.ResponseFunctionCallArgumentsDeltaEvent;
         events.push({
           type: "content_block_delta",
-          index: state.currentBlockIndex,
+          index: state.blockByOutput.get(fcEvent.output_index) ?? state.currentBlockIndex,
           delta: { type: "input_json_delta", partial_json: fcEvent.delta },
         });
         break;
@@ -335,6 +335,7 @@ export class MessagesToResponsesConverter {
       case "response.output_item.done": {
         const doneEvent = event as OpenAI.Responses.ResponseOutputItemDoneEvent;
         const item = doneEvent.item;
+        const blockIndex = state.blockByOutput.get(doneEvent.output_index) ?? state.currentBlockIndex;
         if (item?.type === "web_search_call") {
           if (item.status === "completed") {
             if (item.action.type === "search") state.webSearchCount++;
@@ -350,7 +351,7 @@ export class MessagesToResponsesConverter {
           if (ri.encrypted_content) {
             events.push({
               type: "content_block_delta",
-              index: state.currentBlockIndex,
+              index: blockIndex,
               delta: {
                 type: "signature_delta",
                 signature: this.packReasoningSignature(ri.id, ri.encrypted_content),
@@ -361,7 +362,7 @@ export class MessagesToResponsesConverter {
 
         events.push({
           type: "content_block_stop",
-          index: state.currentBlockIndex,
+          index: blockIndex,
         });
         break;
       }
@@ -655,7 +656,7 @@ export class MessagesToResponsesConverter {
       id: "",
       model: "",
       currentBlockIndex: -1,
-      currentBlockType: null,
+      blockByOutput: new Map(),
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,

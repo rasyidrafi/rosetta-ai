@@ -4,6 +4,19 @@ import { ResponsesToChatCompletionConverter } from "../chat-completions";
 describe("ResponsesToChatCompletionConverter", () => {
   const converter = new ResponsesToChatCompletionConverter();
 
+  it("preserves multiple function and custom calls and echoes request settings", () => {
+    const c = new ResponsesToChatCompletionConverter();
+    c.convertRequest({ model: "test", input: "hello", parallel_tool_calls: false });
+    const result = c.convertResponse({ id: "r", created: 1, model: "test", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [
+      { id: "a", type: "function", function: { name: "one", arguments: "{}" } },
+      { id: "b", type: "function", function: { name: "two", arguments: "{}" } },
+      { id: "c", type: "custom", custom: { name: "three", input: "text" } },
+    ] } }] } as any);
+    expect(result.parallel_tool_calls).toBe(false);
+    expect(result.output.map(item => item.id)).toEqual(["fc_0_0_r", "fc_0_1_r", "ctc_0_2_r"]);
+    expect(result.output[2]).toMatchObject({ type: "custom_tool_call", call_id: "c", name: "three", input: "text" });
+  });
+
   describe("convertRequest", () => {
     it("converts string input to user message", () => {
       const result = converter.convertRequest({

@@ -16,7 +16,7 @@ function encodeSse(value: Record<string, unknown>, client: Protocol) {
 
 export type ParsedSseEvent = { event: string; data: string };
 
-function findSseSeparator(buffer: string, firstBreak: number) {
+function findSseSeparator(buffer: string, firstBreak: number, final = false) {
   let previousStart = -1;
   let previousEnd = -1;
   for (let index = firstBreak; index < buffer.length; ) {
@@ -24,7 +24,7 @@ function findSseSeparator(buffer: string, firstBreak: number) {
     let end: number;
     if (character === "\r") {
       // Hold a trailing CR until the next chunk establishes CR vs CRLF.
-      if (index + 1 === buffer.length) return undefined;
+      if (index + 1 === buffer.length && !final) return undefined;
       end = buffer[index + 1] === "\n" ? index + 2 : index + 1;
     } else if (character === "\n") end = index + 1;
     else {
@@ -41,7 +41,7 @@ function findSseSeparator(buffer: string, firstBreak: number) {
   return undefined;
 }
 
-export function takeSseEvent(buffer: string): {
+export function takeSseEvent(buffer: string, final = false): {
   consumed: boolean;
   event?: ParsedSseEvent;
   frame?: string;
@@ -49,7 +49,7 @@ export function takeSseEvent(buffer: string): {
 } {
   const firstBreak = buffer.search(/[\r\n]/);
   if (firstBreak < 0) return { consumed: false, rest: buffer };
-  const separator = findSseSeparator(buffer, firstBreak);
+  const separator = findSseSeparator(buffer, firstBreak, final);
   if (!separator) return { consumed: false, rest: buffer };
   const raw = buffer.slice(0, separator.start);
   const rest = buffer.slice(separator.end);

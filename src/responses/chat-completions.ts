@@ -210,6 +210,7 @@ export class ResponsesToChatCompletionConverter {
     response: OpenAI.ChatCompletion,
     params?: OpenAI.Responses.ResponseCreateParams
   ): RespResponse {
+    params ??= this.requestParams;
     const choice = response.choices[0];
     const msg = choice?.message;
     const output: OpenAI.Responses.ResponseOutputItem[] = [];
@@ -226,15 +227,23 @@ export class ResponsesToChatCompletionConverter {
 
     // Tool calls
     if (msg?.tool_calls && msg.tool_calls.length > 0) {
-      for (const tc of msg.tool_calls) {
+      for (const [index, tc] of msg.tool_calls.entries()) {
         if (tc.type === "function") {
           output.push({
             type: "function_call",
-            id: `fc_${choice?.index ?? 0}_${response.id}`,
+            id: `fc_${choice?.index ?? 0}_${index}_${response.id}`,
             call_id: tc.id,
             name: tc.function.name,
             arguments: tc.function.arguments,
             status: "completed",
+          });
+        } else if (tc.type === "custom") {
+          output.push({
+            type: "custom_tool_call",
+            id: `ctc_${choice?.index ?? 0}_${index}_${response.id}`,
+            call_id: tc.id,
+            name: tc.custom.name,
+            input: tc.custom.input,
           });
         }
       }

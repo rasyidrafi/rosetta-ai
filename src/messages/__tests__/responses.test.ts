@@ -476,6 +476,16 @@ describe("MessagesToResponsesConverter", () => {
   // ===== convertStreamEvent (Responses → Messages, backward) =====
 
   describe("convertStreamEvent", () => {
+    it("routes interleaved tool deltas and stops to their output blocks", () => {
+      const c = new MessagesToResponsesConverter();
+      for (const [output_index, id] of [[0, "a"], [1, "b"]] as const) {
+        c.convertStreamEvent({ type: "response.output_item.added", output_index, item: { type: "function_call", id, call_id: id, name: id, arguments: "" } } as any);
+      }
+      const delta = c.convertStreamEvent({ type: "response.function_call_arguments.delta", output_index: 0, item_id: "a", delta: "{}" } as any);
+      const done = c.convertStreamEvent({ type: "response.output_item.done", output_index: 0, item: { type: "function_call", id: "a" } } as any);
+      expect(delta[0]).toMatchObject({ type: "content_block_delta", index: 0 });
+      expect(done[0]).toMatchObject({ type: "content_block_stop", index: 0 });
+    });
     function responseCreated(): OpenAI.Responses.ResponseStreamEvent {
       return {
         type: "response.created",

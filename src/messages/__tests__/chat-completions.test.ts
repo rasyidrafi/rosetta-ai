@@ -1679,6 +1679,18 @@ describe("MessagesToChatCompletionConverter", () => {
         expect(types).toContain("message_stop");
       });
 
+      it("retains early usage when the finish chunk and EOF omit it", async () => {
+        const c = new MessagesToChatCompletionConverter();
+        const chunks = [
+          { ...makeChunk({ delta: { role: "assistant" } }), usage: { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 } },
+          makeChunk({ finish_reason: "stop" }),
+        ];
+        const events = await collect(c.convertStream(toAsync(chunks)));
+        const terminal = events.find(e => e.type === "message_delta");
+        expect(terminal?.usage.input_tokens).toBe(17);
+        expect(terminal?.usage.output_tokens).toBe(4);
+      });
+
       it("converts a tool call stream", async () => {
         const chunks = [
           makeChunk({ delta: { role: "assistant" } }),
